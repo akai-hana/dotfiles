@@ -28,6 +28,7 @@
 	directory = /home/akai/eudaimonia/dotfiles
 	directory = /home/akai/git/shirolyzer
 	directory = /home/akai/git/akai-linux-kernel
+	directory = /home/akai/git/akai-linux-kernel/.build/LenovoLegionLinux
 [pull]
 	rebase = true
 [core]
