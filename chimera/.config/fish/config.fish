@@ -16,6 +16,8 @@ abbr cd- "cd -"
 
 ## package management (chimera/alpine)
 abbr get   "doas apk add"
+abbr net   "nix profile add"
+
 abbr seget "doas apk search"
 abbr unget "doas apk del"
 abbr upd   "doas apk update; doas apk upgrade --prune"
