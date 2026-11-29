@@ -509,7 +509,8 @@
             "chatIconMiddleClickAction": "settings",
             "chatIconRightClickAction": "global",
             "hideChatBoxTypingIndicators": false,
-            "chatContextMenu": true
+            "chatContextMenu": true,
+            "hideDmListTypingIndicators": false
         },
         "SortFriends": {
             "enabled": false
@@ -1333,7 +1334,8 @@
             "enableAutoCorrect": false,
             "disableHolidayNotifications": false,
             "showAllBadges": false,
-            "gifPickerTyping": false
+            "gifPickerTyping": false,
+            "removeChannelSuggestions": false
         },
         "FavoriteAnything": {
             "enabled": false
@@ -1371,6 +1373,9 @@
         "BetterYouTubeEmbeds": {
             "enabled": true,
             "youtubeDescription": true
+        },
+        "BetterPollDetails": {
+            "enabled": false
         }
     },
     "uiElements": {
@@ -1388,12 +1393,13 @@
         "authenticated": true,
         "url": "https://cloud.equicord.org/",
         "settingsSync": true,
-        "settingsSyncVersion": 1795348340849
+        "settingsSyncVersion": 1795874372649
     },
     "ignoreResetWarning": false,
     "userCssVars": {},
     "windowsMaterial": "none",
     "nativeTitleBar": false,
     "noRoundCorners": false,
-    "enableBackgroundRendering": false
+    "enableBackgroundRendering": false,
+    "disableBackgroundOptimization": true
 }

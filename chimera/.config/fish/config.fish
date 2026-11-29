@@ -16,7 +16,9 @@ abbr cd- "cd -"
 
 ## package management (chimera/alpine)
 abbr get   "doas apk add"
-abbr net   "nix profile add"
+abbr nix   "nix --quiet"
+abbr net   "nix --quiet profile add"
+abbr unnet "nix --quiet profile remove"
 
 abbr seget "doas apk search"
 abbr unget "doas apk del"
@@ -125,7 +127,7 @@ abbr rngrep "grep -Rni"
 # abbr zb "zig build -Drelease=true --color on --error-style minimal -freference-trace=0"
 # abbr zbd "zig build -Drelease=false --color on --error-style minimal -freference-trace=0"
 
-abbr zb "zig build -Doptimize=ReleaseFast"
+abbr zb "zig build"
 abbr zbd "zig build"
 
 abbr zv  "zig version"
