@@ -29,6 +29,7 @@
 	directory = /home/akai/git/shirolyzer
 	directory = /home/akai/git/akai-linux-kernel
 	directory = /home/akai/git/akai-linux-kernel/.build/LenovoLegionLinux
+	directory = /home/akai/git/minecraft-bedrock-finder
 [pull]
 	rebase = true
 [core]
