@@ -6,7 +6,7 @@
     "eagerPatches": false,
     "enabledThemes": [],
     "enabledThemeLinks": [],
-    "enableOnlineThemes": true,
+    "enableOnlineThemes": false,
     "pinnedThemes": [],
     "themeNames": {},
     "themeActivationModes": {},
@@ -1376,6 +1376,9 @@
         },
         "BetterPollDetails": {
             "enabled": false
+        },
+        "VesktopPatches": {
+            "enabled": true
         }
     },
     "uiElements": {
@@ -1393,7 +1396,7 @@
         "authenticated": true,
         "url": "https://cloud.equicord.org/",
         "settingsSync": true,
-        "settingsSyncVersion": 1795874372649
+        "settingsSyncVersion": 1795971982177
     },
     "ignoreResetWarning": false,
     "userCssVars": {},

@@ -17,3 +17,5 @@ background-opacity = 0.5
 
 confirm-close-surface = false
 resize-overlay = never
+
+term = xterm-256color
