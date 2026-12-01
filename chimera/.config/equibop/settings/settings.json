@@ -1048,7 +1048,7 @@
         },
         "Questify": {
             "enabled": false,
-            "migrationVersion": 1
+            "migrationVersion": 2
         },
         "Quoter": {
             "enabled": false
@@ -1396,7 +1396,7 @@
         "authenticated": true,
         "url": "https://cloud.equicord.org/",
         "settingsSync": true,
-        "settingsSyncVersion": 1795971982177
+        "settingsSyncVersion": 1796076986708
     },
     "ignoreResetWarning": false,
     "userCssVars": {},
