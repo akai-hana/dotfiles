@@ -44,20 +44,18 @@ abbr ff "fastfetch"
  abbr es "setxkbmap -layout es -option"
 
 ## overrides
+# NOTE: do not wrap mv/cp/rm/ln/make in doas. Running them as root creates
+# root-owned files inside your home directory (e.g. .git, .opencode and
+# build artifacts) which then need a manual chown after every reboot.
+# Type "doas" explicitly for the rare operation that really needs it.
 abbr mkdir "mkdir -p"
-abbr mv    "doas mv"
-abbr cp    "doas cp -r"
-abbr rm    "doas rm"
-abbr rmr   "doas rm -r"
-abbr ln    "doas ln -s"
-abbr make  "doas make"
-abbr bmake "doas bmake"
-abbr gmake "doas gmake"
 abbr btop  "btop --force-utf"
 abbr sed   "sed -i ''"
 
 ## utilities
-abbr own       "doas chown -R $USER:$USER"
+# safe recursive ownership repair: skips rootless container storage and
+# root-owned files such as /etc/doas.conf, which a raw chown would break
+abbr own       "doas ~/eudaimonia/scripts/fix-ownership.sh"
 abbr suckstall "doas bmake clean install" # sorry but i love the name
 
 alias bak "~/eudaimonia/scripts/bak.sh"

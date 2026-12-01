@@ -7,7 +7,9 @@ EUDAIMONIA="$HOME/eudaimonia" # suite location
 export XCURSOR_THEME=milk-cursor
 export XCURSOR_PATH=~/.local/share/icons:~/.icons:/usr/share/icons
 
-doas dhcpcd &
+# Networking is started by dinit at boot (/etc/dinit.d/boot.d/dhcpcd).
+# Starting a second dhcpcd here only caused a race and no DNS at login.
+#doas dhcpcd &
 
 # setup media storage
 doas mount /dev/nvme1n1p2 ~/mount &
