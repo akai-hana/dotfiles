@@ -4,10 +4,15 @@
 #
 # Presets are the ones saved by the LegionLinux GUI in /etc/legion_linux
 # (e.g. performance-ac.yaml).  Started at boot via /etc/dinit.d/boot.d.
+#
+# It needs both the legion hwmon (early-modules) and a writable root for the
+# log file (early-root-rw); without the latter dinit fails to launch it.
 
 type = process
 command = /usr/local/libexec/legion-fan-curve --daemon
 logfile = /var/log/legion-fan-curve.log
 smooth-recovery = true
 depends-on: early-modules.target
+depends-on: early-root-rw.target
 after: early-modules.target
+after: early-root-rw.target
