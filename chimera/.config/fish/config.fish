@@ -51,6 +51,7 @@ abbr ff "fastfetch"
 abbr mkdir "mkdir -p"
 abbr btop  "btop --force-utf"
 abbr sed   "sed -i ''"
+abbr rmrf  "rm -rf"
 
 ## utilities
 # safe recursive ownership repair: skips rootless container storage and
