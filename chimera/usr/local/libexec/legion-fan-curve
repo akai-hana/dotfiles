@@ -1,0 +1,309 @@
+#!/usr/bin/python3
+# legion-fan-curve: apply Lenovo LegionLinux fan-curve presets from
+# /etc/legion_linux/<profile>-<ac|battery>.yaml to the legion_laptop hwmon.
+#
+# The LLL GUI stores presets as RPM; the kernel exposes 0..255 PWM at each of
+# ten temp points.  This uses the same conversion as legion.py so a preset
+# saved in the GUI behaves identically when applied here.
+#
+# Modes:
+#   --once                 apply the preset for the current profile/AC state
+#   --preset NAME          apply /etc/legion_linux/NAME.yaml
+#   --daemon               stay running and re-apply on profile/AC/resume
+#   --verify               print the preset that --once would apply
+#   -v/--verbose           log every readback
+#
+# The daemon never overwrites a curve the user changed by hand: it only acts
+# when the ACPI platform profile or AC state changes, after resume, or when
+# the hwmon directory reappears (module reload).
+
+import argparse
+import fcntl
+import glob
+import os
+import signal
+import sys
+import time
+
+import yaml
+
+SYS = "/sys/module/legion_laptop/drivers/platform:legion/legion"
+HWMON_GLOB = os.path.join(SYS, "hwmon", "hwmon*")
+PRESET_DIR = "/etc/legion_linux"
+MAPPING_PATH = "/etc/legion_linux/fan-curve.conf"
+LOCK_PATH = "/run/legion-fan-curve.lock"
+PROFILE_PATH = "/sys/firmware/acpi/platform_profile"
+AC_CANDIDATES = [
+    "/sys/class/power_supply/ADP0/online",
+    "/sys/class/power_supply/AC/online",
+    "/sys/class/power_supply/ACAD/online",
+]
+POLL_SEC = 2.0
+HW_WAIT_SEC = 120.0
+
+logf = sys.stdout
+
+
+def log(msg):
+    print(f"legion-fan-curve: {msg}", file=logf, flush=True)
+
+
+def read(path, default=None):
+    try:
+        with open(path, "r", encoding="utf8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(path, value):
+    try:
+        with open(path, "w", encoding="utf8") as f:
+            f.write(str(value))
+        return True
+    except OSError as e:
+        log(f"write {path}={value}: {e}")
+        return False
+
+
+def find_hwmon(wait=0.0):
+    deadline = time.monotonic() + wait
+    while True:
+        for d in sorted(glob.glob(HWMON_GLOB)):
+            if os.path.exists(os.path.join(d, "pwm1_auto_point1_pwm")):
+                return d.rstrip("/")
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.5)
+
+
+def ac_online():
+    for p in AC_CANDIDATES:
+        v = read(p)
+        if v is not None:
+            return v == "1"
+    # fall back: any Mains supply reporting online
+    for p in glob.glob("/sys/class/power_supply/*/online"):
+        if read(os.path.join(os.path.dirname(p), "type")) == "Mains":
+            if read(p) == "1":
+                return True
+    return False
+
+
+def platform_profile():
+    return read(PROFILE_PATH, "balanced")
+
+
+def preset_name(profile=None, ac=None):
+    """First preset candidate for the current state (see preset_candidates)."""
+    return preset_candidates(profile, ac)[0]
+
+
+def load_mapping():
+    """Read /etc/legion_linux/fan-curve.conf: simple `key = value` lines."""
+    m = {}
+    try:
+        with open(MAPPING_PATH, "r", encoding="utf8") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if not line or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                m[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return m
+
+
+def preset_candidates(profile=None, ac=None):
+    """Preset names to try, in order.
+
+    The explicit mapping in fan-curve.conf wins: `ac`/`battery` name the preset
+    to apply for each power source, and `default` is the last fallback.  When
+    the mapping is absent, the old convention (<profile>-<ac>) is used, so the
+    common LLL layout keeps working.  performance-ac is the final fallback so
+    a machine that boots in another ACPI profile still gets the user's curve.
+    """
+    profile = profile if profile is not None else platform_profile()
+    ac = ac if ac is not None else ac_online()
+    m = load_mapping()
+    key = "ac" if ac else "battery"
+    names = []
+    for n in (m.get(key), f"{profile}-{key}", m.get("default"), "performance-ac"):
+        if n and n not in names:
+            names.append(n)
+    return names
+
+
+def rpm_to_pwm(rpm, fan_max):
+    # Exact LLL legion.py conversion (integer arithmetic).
+    if not fan_max:
+        return 0
+    v = int(float(rpm) // 100 * (100 * 255) / fan_max)
+    return max(0, min(255, v))
+
+
+def load_preset(name):
+    path = os.path.join(PRESET_DIR, name + ".yaml")
+    if not os.path.exists(path):
+        return None, path
+    with open(path, "r", encoding="utf8") as f:
+        return yaml.safe_load(f), path
+
+
+def apply_curve(hw, curve, verbose=False):
+    entries = curve.get("entries") or []
+    if len(entries) != 10:
+        log(f"refusing curve with {len(entries)} points (need 10)")
+        return False
+    fan1_max = int(read(os.path.join(hw, "fan1_max"), "0") or 0)
+    fan2_max = int(read(os.path.join(hw, "fan2_max"), "0") or 0)
+    if not fan1_max or not fan2_max:
+        log("fan max RPM unavailable; refusing to convert")
+        return False
+
+    if "enable_minifancurve" in curve:
+        write(os.path.join(hw, "minifancurve"),
+              1 if curve["enable_minifancurve"] else 0)
+
+    ok = True
+    for i, e in enumerate(entries, start=1):
+        vals = {
+            os.path.join(hw, f"pwm1_auto_point{i}_pwm"): rpm_to_pwm(e["fan1_speed"], fan1_max),
+            os.path.join(hw, f"pwm2_auto_point{i}_pwm"): rpm_to_pwm(e["fan2_speed"], fan2_max),
+            os.path.join(hw, f"pwm1_auto_point{i}_temp_hyst"): int(e["cpu_lower_temp"]),
+            os.path.join(hw, f"pwm1_auto_point{i}_temp"): int(e["cpu_upper_temp"]),
+            os.path.join(hw, f"pwm2_auto_point{i}_temp_hyst"): int(e["gpu_lower_temp"]),
+            os.path.join(hw, f"pwm2_auto_point{i}_temp"): int(e["gpu_upper_temp"]),
+            os.path.join(hw, f"pwm3_auto_point{i}_temp_hyst"): int(e["ic_lower_temp"]),
+            os.path.join(hw, f"pwm3_auto_point{i}_temp"): int(e["ic_upper_temp"]),
+            os.path.join(hw, f"pwm1_auto_point{i}_accel"): int(e["acceleration"]),
+            os.path.join(hw, f"pwm1_auto_point{i}_decel"): int(e["deceleration"]),
+        }
+        for path, value in vals.items():
+            if not os.path.exists(path):
+                continue
+            if not write(path, value):
+                ok = False
+        if verbose:
+            got = read(os.path.join(hw, f"pwm1_auto_point{i}_pwm"))
+            log(f"point {i}: pwm1={got} (want {vals[os.path.join(hw, f'pwm1_auto_point{i}_pwm')]}) "
+                f"temp={read(os.path.join(hw, f'pwm1_auto_point{i}_temp'))}/"
+                f"{read(os.path.join(hw, f'pwm1_auto_point{i}_temp_hyst'))}")
+    return ok
+
+
+def apply_current(hw, verbose=False):
+    for name in preset_candidates():
+        curve, path = load_preset(name)
+        if curve is None:
+            continue
+        log(f"applying {path} ({name})")
+        ok = apply_curve(hw, curve, verbose)
+        log("applied" if ok else "applied with errors")
+        return ok, name
+    log("no usable preset in /etc/legion_linux; leaving hardware curve untouched")
+    return False, None
+
+
+def state():
+    return (platform_profile(), ac_online(), find_hwmon(0.0))
+
+
+def daemon(verbose=False):
+    lock = open(LOCK_PATH, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("another instance holds the lock; exiting")
+        return 0
+    lock.write(str(os.getpid()))
+    lock.flush()
+
+    hw = find_hwmon(HW_WAIT_SEC)
+    if not hw:
+        log("legion hwmon did not appear; exiting")
+        return 1
+    apply_current(hw, verbose)
+
+    last = state()
+    last_mono = time.monotonic()
+    last_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    stopping = False
+
+    def stop(_sig, _frm):
+        nonlocal stopping
+        stopping = True
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
+
+    while not stopping:
+        time.sleep(POLL_SEC)
+        if stopping:
+            break
+        now_mono = time.monotonic()
+        now_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+        resumed = (now_boot - last_boot) - (now_mono - last_mono) > 5.0
+        last_mono, last_boot = now_mono, now_boot
+        cur = state()
+        if cur != last or resumed:
+            if resumed:
+                log("resume detected; re-applying")
+            hw = cur[2]
+            if hw:
+                apply_current(hw, verbose)
+            last = cur
+    log("stopping")
+    return 0
+
+
+def main():
+    global logf
+    ap = argparse.ArgumentParser(add_help=True)
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--once", action="store_true")
+    g.add_argument("--daemon", action="store_true")
+    g.add_argument("--verify", action="store_true")
+    ap.add_argument("--preset")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+
+    if args.daemon:
+        return daemon(args.verbose)
+
+    hw = find_hwmon(10.0)
+    if not hw:
+        log("legion hwmon not found")
+        return 1
+
+    if args.verify:
+        name = args.preset or preset_name()
+        curve, path = load_preset(name)
+        if curve is None:
+            log(f"no preset {path}")
+            return 1
+        fan1_max = int(read(os.path.join(hw, "fan1_max"), "0") or 0)
+        log(f"preset {name}: {path}")
+        for i, e in enumerate(curve["entries"], start=1):
+            log(f"  {i:2d}: {e['fan1_speed']:.0f} rpm -> pwm "
+                f"{rpm_to_pwm(e['fan1_speed'], fan1_max):3d}, "
+                f"cpu {e['cpu_lower_temp']}-{e['cpu_upper_temp']} C, "
+                f"gpu {e['gpu_lower_temp']}-{e['gpu_upper_temp']} C")
+        return 0
+
+    if args.preset:
+        curve, path = load_preset(args.preset)
+        if curve is None:
+            log(f"no preset {path}")
+            return 1
+        ok = apply_curve(hw, curve, args.verbose)
+        log(f"applied {path}" if ok else f"applied {path} with errors")
+        return 0 if ok else 1
+
+    ok, name = apply_current(hw, args.verbose)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

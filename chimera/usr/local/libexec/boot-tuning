@@ -1,0 +1,29 @@
+#!/bin/sh
+# boot-tuning: apply kernel tunables that may have been set before their
+# module options could be read.
+#
+# On this ZFS-root laptop, zfs and nvme_core are loaded from the initramfs,
+# before /etc/modprobe.d is consulted.  snd_hda_intel loads normally, but is
+# included here too so the values hold no matter when the module appears.
+# Every write is best-effort: a missing module or read-only parameter must not
+# fail the boot.
+
+apply() { # apply <param-file> <value>
+    [ -w "$1" ] || return 0
+    printf '%s\n' "$2" > "$1" 2>/dev/null || true
+}
+
+# ZFS: 8 GiB ARC, able to shrink to 512 MiB; short dirty/txg windows.
+apply /sys/module/zfs/parameters/zfs_arc_max        8589934592
+apply /sys/module/zfs/parameters/zfs_arc_min        536870912
+apply /sys/module/zfs/parameters/zfs_dirty_data_max 1073741824
+apply /sys/module/zfs/parameters/zfs_txg_timeout    2
+
+# NVMe: allow APST, but cap exit latency at 5 ms instead of 100 ms.
+apply /sys/module/nvme_core/parameters/default_ps_max_latency_us 5000
+
+# HDA: keep the codec and controller powered (no click/latency on first sound).
+apply /sys/module/snd_hda_intel/parameters/power_save           0
+apply /sys/module/snd_hda_intel/parameters/power_save_controller N
+
+exit 0

@@ -2,3 +2,8 @@
 #
 # <file system> <dir> <type> <options> <dump> <pass>
 /etc /var/lib/flatpak/runtime-host-etc none bind,ro 0 0
+
+# btrfs game/steam drive (nvme1n1p2).  nofail: the laptop still boots if the
+# drive is missing or fails.  noatime cuts write amplification; zstd:1 is
+# cheap and helps game assets.
+UUID=88a0f543-5687-42c5-9d29-9c2ea9cf1bfc /home/akai/mount btrfs rw,noatime,ssd,discard=async,space_cache=v2,compress=zstd:1,nofail 0 0

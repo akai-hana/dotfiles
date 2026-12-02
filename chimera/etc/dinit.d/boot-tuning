@@ -1,0 +1,9 @@
+# Re-apply kernel tunables whose module options may have been read before
+# /etc/modprobe.d was available (zfs and nvme_core load from the initramfs on
+# this ZFS-root system).  See /usr/local/libexec/boot-tuning.
+#
+# Started at boot through /etc/dinit.d/boot.d/boot-tuning.
+
+type = scripted
+command = /usr/local/libexec/boot-tuning
+depends-on: early-fs-local.target

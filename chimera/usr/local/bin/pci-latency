@@ -1,12 +1,11 @@
 #!/usr/bin/env sh
-# This script is designed to improve the performance and reduce audio latency
-# for sound cards by setting the PCI latency timer to an optimal value of 80
-# cycles. It also resets the default value of the latency timer for other PCI
-# devices, which can help prevent devices with high default latency timers from
-# causing gaps in sound.
+# Raise the PCI latency timer for sound cards and lower it for everything
+# else, which reduces audio gaps and DPC latency.
 
-type=process
-command=/etc/dinit.d/pci-latency
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Error: This script must be run with root privileges." >&2
+  exit 1
+fi
 
 # Reset the latency timer for all PCI devices
 setpci -v -s '*:*' latency_timer=20

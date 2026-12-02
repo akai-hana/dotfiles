@@ -1,0 +1,13 @@
+# Apply the Lenovo Legion fan-curve preset configured in
+# /etc/legion_linux/fan-curve.conf, and keep it applied across power-source
+# changes, ACPI profile changes, suspend/resume and driver reloads.
+#
+# Presets are the ones saved by the LegionLinux GUI in /etc/legion_linux
+# (e.g. performance-ac.yaml).  Started at boot via /etc/dinit.d/boot.d.
+
+type = process
+command = /usr/local/libexec/legion-fan-curve --daemon
+logfile = /var/log/legion-fan-curve.log
+smooth-recovery = true
+depends-on: early-modules.target
+after: early-modules.target

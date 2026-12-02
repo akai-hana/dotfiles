@@ -160,6 +160,14 @@ if test -e /nix/var/nix/profiles/default/etc/profile.d/nix.fish
     source /nix/var/nix/profiles/default/etc/profile.d/nix.fish
 end
 
+# Some Nix profiles export a glibc/wayland LD_LIBRARY_PATH that breaks system
+# binaries (vulkaninfo, flatpak, powerprofilesctl).  Keep it out of ordinary
+# shells; `nix develop` / `nix shell` set IN_NIX_SHELL and keep their own env.
+if not set -q IN_NIX_SHELL
+    set -e LD_LIBRARY_PATH
+    set -e LD_PRELOAD
+end
+
 # Pi
 fish_add_path "$HOME/.local/bin"
 
