@@ -72,8 +72,15 @@ echo auto | doas tee /sys/class/drm/card0/device/power_dpm_force_performance_lev
 #doas insmod ~/git/LenovoLegionLinux/kernel_module/legion-laptop.ko &
 
 # swap capslock/esc and Lalt/Lsuper
-doas keyd & # not setxkbmap because keyd has greater support
+# keyd is a dinit service now (/etc/dinit.d/boot.d/keyd), started before X,
+# so the virtual keyboard already exists when the session begins.
 
-# make keyboard repeat rates faster so holding keys is not slow af
-# sleep 5
-xset r rate 200 40
+# Make keyboard repeat faster.  X can reset the core repeat while input
+# devices settle at session start, so set it now and re-apply briefly.
+xset r rate 200 40 2>/dev/null
+(
+    for _ in 1 2 3 4; do
+        sleep 1
+        xset r rate 200 40 2>/dev/null
+    done
+) &
