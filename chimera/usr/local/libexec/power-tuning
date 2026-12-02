@@ -1,0 +1,20 @@
+#!/bin/sh
+# power-tuning: set PCIe ASPM from the current AC state.
+#
+# AC: performance (lowest latency).  Battery: default (power saving).
+# Called by udev on power_supply add/change; safe to run by hand.
+
+policy=/sys/module/pcie_aspm/parameters/policy
+[ -w "$policy" ] || exit 0
+
+ac=0
+for p in /sys/class/power_supply/*; do
+    [ "$(cat "$p/type" 2>/dev/null)" = "Mains" ] || continue
+    [ "$(cat "$p/online" 2>/dev/null)" = "1" ] && ac=1
+done
+
+if [ "$ac" -eq 1 ]; then
+    echo performance > "$policy"
+else
+    echo default > "$policy"
+fi

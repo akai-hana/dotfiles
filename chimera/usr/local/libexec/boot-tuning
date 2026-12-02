@@ -14,6 +14,11 @@ apply() { # apply <param-file> <value>
     printf '%s\n' "$2" > "$1" 2>/dev/null || true
 }
 
+# THP: only regions that explicitly ask for huge pages (the JVM does through
+# -XX:+UseTransparentHugePages).  Avoid global khugepaged/compaction churn.
+apply /sys/kernel/mm/transparent_hugepage/enabled madvise
+apply /sys/kernel/mm/transparent_hugepage/defrag    madvise
+
 # ZFS: 8 GiB ARC, able to shrink to 512 MiB; short dirty/txg windows.
 apply /sys/module/zfs/parameters/zfs_arc_max        8589934592
 apply /sys/module/zfs/parameters/zfs_arc_min        536870912
