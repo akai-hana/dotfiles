@@ -1,0 +1,12 @@
+#!/bin/sh
+# Route GameMode clients to the dinit user session bus.
+#
+# hana used to be started under `dbus-launch`, which creates a private session
+# bus. gamemoded is a user dinit service and lives on $XDG_RUNTIME_DIR/bus, so
+# clients launched from that private bus could not reach it. Point every
+# gamemoderun invocation at the standard bus; this is harmless once hana
+# inherits it directly.
+
+runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+exec /usr/bin/gamemoderun "$@"

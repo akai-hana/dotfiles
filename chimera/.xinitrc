@@ -7,7 +7,11 @@ unset LD_LIBRARY_PATH LD_PRELOAD
 xrdb -merge ~/.xresources
 . ~/.xprofile &
 
-exec dbus-launch hana
+# The user dinit session already owns the standard session bus at
+# $XDG_RUNTIME_DIR/bus. dbus-launch would create a second, private bus for
+# everything hana starts, hiding user services such as gamemoded and
+# pipewire. Inherit the existing bus instead.
+exec hana
 # exec dbus-launch dwm
 #exec dbus-launch --exit-with-session i3
 #exec dbus-launch --exit-with-session awesome
