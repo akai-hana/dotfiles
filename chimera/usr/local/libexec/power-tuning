@@ -1,11 +1,19 @@
 #!/bin/sh
-# power-tuning: set PCIe ASPM from the current AC state.
+# power-tuning: apply AC-state-dependent power settings.
 #
-# AC: performance (lowest latency).  Battery: default (power saving).
-# Called by udev on power_supply add/change; safe to run by hand.
+# AC:      PCIe ASPM performance, AMD dGPU 3D_FULL_SCREEN (lowest latency,
+#          highest sustained clocks).
+# Battery: PCIe ASPM default, AMD dGPU BOOTUP_DEFAULT (power saving).
+#
+# Called by udev on power_supply add/change and by boot-tuning-late (which
+# catches the boot case, when the GPU may not have been probed yet).  Safe to
+# run by hand.  Log: /var/log/power-tuning.log
 
-policy=/sys/module/pcie_aspm/parameters/policy
-[ -w "$policy" ] || exit 0
+LOG=/var/log/power-tuning.log
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null
+}
 
 ac=0
 for p in /sys/class/power_supply/*; do
@@ -14,7 +22,34 @@ for p in /sys/class/power_supply/*; do
 done
 
 if [ "$ac" -eq 1 ]; then
-    echo performance > "$policy"
+    source=AC
+    policy=performance
+    profile=1
 else
-    echo default > "$policy"
+    source=battery
+    policy=default
+    profile=0
 fi
+
+# PCIe ASPM policy.
+aspm=/sys/module/pcie_aspm/parameters/policy
+if [ -w "$aspm" ]; then
+    if printf '%s\n' "$policy" > "$aspm" 2>/dev/null; then
+        log "$source: aspm <- $policy (now: $(cat "$aspm" 2>/dev/null))"
+    else
+        log "$source: FAILED aspm <- $policy"
+    fi
+fi
+
+# AMD GPU: 1 = 3D_FULL_SCREEN, 0 = BOOTUP_DEFAULT.  The iGPU does not expose
+# this attribute, so only existing, writable files are touched.
+for mode in /sys/class/drm/card*/device/pp_power_profile_mode; do
+    [ -e "$mode" ] || continue
+    [ -w "$mode" ] || continue
+    if printf '%s\n' "$profile" > "$mode" 2>/dev/null; then
+        active=$(grep -oE '[0-9]+ [A-Z_0-9]+\*' "$mode" 2>/dev/null | head -1)
+        log "$source: gpu <- $profile (now: ${active:-?})"
+    else
+        log "$source: FAILED gpu <- $profile"
+    fi
+done

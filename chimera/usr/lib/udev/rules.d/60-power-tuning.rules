@@ -1,2 +1,3 @@
-# Set PCIe ASPM policy from AC state (performance on AC, default on battery).
+# Apply AC-state power settings (PCIe ASPM and AMD GPU profile).
+# AC: performance ASPM + 3D_FULL_SCREEN; battery: default ASPM + BOOTUP_DEFAULT.
 ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains", RUN+="/usr/local/libexec/power-tuning"

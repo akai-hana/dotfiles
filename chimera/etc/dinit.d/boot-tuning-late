@@ -4,8 +4,10 @@
 # TKG "glitched" patch leaves the THP defrag default at defer+madvise and an
 # early write does not stick.  Running the same idempotent script again after
 # local.target (when /sys is fully ready) makes THP= madvise deterministic.
+# The late pass also re-runs power-tuning, because the GPU may not have been
+# probed yet when the udev power_supply rule first fired.
 #
-# Log: /var/log/boot-tuning.log
+# Logs: /var/log/boot-tuning.log, /var/log/power-tuning.log
 
 type = scripted
 command = /usr/local/libexec/boot-tuning late

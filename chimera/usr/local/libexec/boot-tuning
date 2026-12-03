@@ -45,11 +45,13 @@ apply() { # apply <param-file> <value>
 apply /sys/kernel/mm/transparent_hugepage/enabled madvise
 apply /sys/kernel/mm/transparent_hugepage/defrag    madvise
 
-# ZFS: 8 GiB ARC, able to shrink to 512 MiB; short dirty/txg windows.
-apply /sys/module/zfs/parameters/zfs_arc_max        8589934592
-apply /sys/module/zfs/parameters/zfs_arc_min        536870912
-apply /sys/module/zfs/parameters/zfs_dirty_data_max 1073741824
-apply /sys/module/zfs/parameters/zfs_txg_timeout    2
+# ZFS: 8 GiB ARC, able to shrink to 512 MiB; short dirty/txg windows; more
+# async read concurrency on NVMe (upstream default is 3).
+apply /sys/module/zfs/parameters/zfs_arc_max                  8589934592
+apply /sys/module/zfs/parameters/zfs_arc_min                  536870912
+apply /sys/module/zfs/parameters/zfs_dirty_data_max           1073741824
+apply /sys/module/zfs/parameters/zfs_txg_timeout              2
+apply /sys/module/zfs/parameters/zfs_vdev_async_read_max_active 8
 
 # NVMe: allow APST, but cap exit latency at 5 ms instead of 100 ms.  The real
 # default comes from the kernel command line; this covers later probes.
@@ -58,6 +60,13 @@ apply /sys/module/nvme_core/parameters/default_ps_max_latency_us 5000
 # HDA: keep the codec and controller powered (no click/latency on first sound).
 apply /sys/module/snd_hda_intel/parameters/power_save           0
 apply /sys/module/snd_hda_intel/parameters/power_save_controller N
+
+# Late stage: the GPU may not have been probed when the udev power_supply
+# rule first ran, so re-apply the AC/battery power settings now.
+if [ "$STAGE" = late ] && [ -x /usr/local/libexec/power-tuning ]; then
+    /usr/local/libexec/power-tuning
+    log "ran power-tuning (ASPM + GPU profile)"
+fi
 
 log "done"
 exit 0

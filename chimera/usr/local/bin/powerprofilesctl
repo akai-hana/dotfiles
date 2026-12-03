@@ -1,0 +1,17 @@
+#!/bin/sh
+# powerprofilesctl: run the system tool with a clean GLib/GI environment.
+#
+# The desktop session exports Nix store paths in GI_TYPELIB_PATH and related
+# variables.  /usr/bin/powerprofilesctl is a Python/GTK program using the
+# system python-gobject, which cannot load those Nix typelibs and aborts with
+# "assert g_type != TYPE_NONE".  GI_TYPELIB_PATH is the actual culprit; the
+# other variables are scrubbed too because they can point at Nix libraries.
+#
+# This wrapper lives in /usr/local/bin, which precedes /usr/bin in PATH.
+
+unset GI_TYPELIB_PATH
+unset LD_LIBRARY_PATH
+unset GIO_EXTRA_MODULES
+unset GSETTINGS_SCHEMA_DIR
+
+exec /usr/bin/powerprofilesctl "$@"
