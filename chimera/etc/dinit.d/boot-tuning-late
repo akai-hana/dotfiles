@@ -1,0 +1,12 @@
+# Re-run the boot tunables after the rest of early boot is up.
+#
+# boot-tuning at early-fs-local time sets the zfs module parameters, but the
+# TKG "glitched" patch leaves the THP defrag default at defer+madvise and an
+# early write does not stick.  Running the same idempotent script again after
+# local.target (when /sys is fully ready) makes THP= madvise deterministic.
+#
+# Log: /var/log/boot-tuning.log
+
+type = scripted
+command = /usr/local/libexec/boot-tuning late
+depends-on: local.target

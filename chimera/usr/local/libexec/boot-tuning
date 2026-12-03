@@ -8,14 +8,40 @@
 # controllers probed after this point.  snd_hda_intel loads normally from the
 # root filesystem.  Every write is best-effort: a missing module or read-only
 # parameter must not fail the boot.
+#
+# Run twice: once early (zfs parameters) and once late via boot-tuning-late,
+# after local.target, when every /sys attribute (THP in particular) is
+# guaranteed ready.  Pass "early" or "late" as $1; it only labels the log.
+
+STAGE=${1:-early}
+LOG=/var/log/boot-tuning.log
+
+log() {
+    printf '%s [%s] %s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo boot)" \
+        "$STAGE" "$*" >> "$LOG" 2>/dev/null
+}
 
 apply() { # apply <param-file> <value>
-    [ -w "$1" ] || return 0
-    printf '%s\n' "$2" > "$1" 2>/dev/null || true
+    if [ ! -e "$1" ]; then
+        log "skip (missing)  $1"
+        return 0
+    fi
+    if [ ! -w "$1" ]; then
+        log "skip (readonly) $1"
+        return 0
+    fi
+    if printf '%s\n' "$2" > "$1" 2>/dev/null; then
+        log "set $1 <- $2 (now: $(cat "$1" 2>/dev/null))"
+    else
+        log "FAILED $1 <- $2"
+    fi
 }
 
 # THP: only regions that explicitly ask for huge pages (the JVM does through
 # -XX:+UseTransparentHugePages).  Avoid global khugepaged/compaction churn.
+# The TKG "glitched" patch defaults defrag to defer+madvise, so this write
+# must happen after early boot to stick; boot-tuning-late covers it.
 apply /sys/kernel/mm/transparent_hugepage/enabled madvise
 apply /sys/kernel/mm/transparent_hugepage/defrag    madvise
 
@@ -33,4 +59,5 @@ apply /sys/module/nvme_core/parameters/default_ps_max_latency_us 5000
 apply /sys/module/snd_hda_intel/parameters/power_save           0
 apply /sys/module/snd_hda_intel/parameters/power_save_controller N
 
+log "done"
 exit 0
