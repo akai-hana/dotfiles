@@ -1,0 +1,7 @@
+# Bluetooth is intentionally disabled.
+#
+# This kernel is built without CONFIG_BT, and the radio is not wanted.  This
+# no-op override shadows the real service so that D-Bus activation of
+# org.bluez (and any manual `dinitctl start bluetoothd`) succeeds without ever
+# launching /usr/lib/bluetooth/bluetoothd.
+type = internal
