@@ -51,6 +51,7 @@ abbr ff "fastfetch"
 abbr mkdir "mkdir -p"
 abbr btop  "btop --force-utf"
 abbr sed   "sed -i ''"
+abbr rmr   "rm -r"
 abbr rmrf  "rm -rf"
 
 ## utilities

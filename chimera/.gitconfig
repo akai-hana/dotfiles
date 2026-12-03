@@ -31,6 +31,7 @@
 	directory = /home/akai/git/akai-linux-kernel/.build/LenovoLegionLinux
 	directory = /home/akai/git/minecraft-bedrock-finder
 	directory = /home/akai/git/react-native-babylonjs
+	directory = /home/akai/git/akai-linux-kernel/.build/linux-7.2.15
 [pull]
 	rebase = true
 [core]
