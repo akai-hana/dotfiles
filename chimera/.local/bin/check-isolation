@@ -1,0 +1,136 @@
+#!/bin/sh
+# check-isolation: verify the NO_HZ_FULL / RCU_NOCB_CPU setup.
+#
+# Run after booting the -10 kernel. Exit status is 0 when every hard check
+# passes. Per-CPU interrupts and the one-queue-per-CPU NVMe layout are
+# reported, not failed; multi-CPU device IRQs are expected on 0-7.
+
+set -u
+fail=0
+
+ok()   { printf 'ok   %s\n' "$*"; }
+bad()  { printf 'FAIL %s\n' "$*"; fail=1; }
+note() { printf 'note %s\n' "$*"; }
+
+krel=$(uname -r)
+case "$krel" in
+    *-eudaimonia-10) ok "kernel $krel" ;;
+    *) note "kernel $krel (expected -eudaimonia-10)" ;;
+esac
+
+for opt in CONFIG_NO_HZ_FULL CONFIG_RCU_NOCB_CPU CONFIG_VIRT_CPU_ACCOUNTING_GEN; do
+    if grep -q "^$opt=y" "/boot/config-$krel" 2>/dev/null; then
+        ok "$opt=y"
+    else
+        bad "$opt is not y in /boot/config-$krel"
+    fi
+done
+
+cmdline=$(cat /proc/cmdline 2>/dev/null)
+for arg in nohz_full=8-15 rcu_nocbs=8-15 isolcpus=managed_irq,8-15 irqaffinity=0-7 skew_tick=1; do
+    case " $cmdline " in
+        *" $arg "*) ok "cmdline: $arg" ;;
+        *) bad "cmdline missing: $arg" ;;
+    esac
+done
+
+if [ -r /sys/devices/system/cpu/nohz_full ]; then
+    value=$(cat /sys/devices/system/cpu/nohz_full)
+    case "$value" in
+        8-15) ok "nohz_full=$value" ;;
+        *) bad "nohz_full=$value (expected 8-15)" ;;
+    esac
+else
+    bad "/sys/devices/system/cpu/nohz_full is missing"
+fi
+
+# The `isolated` file only reflects isolcpus=domain, which this setup does not
+# use. Report it for context rather than treating it as a requirement.
+if [ -r /sys/devices/system/cpu/isolated ]; then
+    note "isolated=$(cat /sys/devices/system/cpu/isolated) (domain isolation not requested)"
+fi
+
+if dmesg 2>/dev/null | grep -qi 'Full dynticks'; then
+    ok "dmesg reports full dynticks"
+else
+    note "cannot read the full-dynticks line from dmesg (try: doas dmesg | grep -i nohz)"
+fi
+
+# Expand a CPU list ("0-7,8,10-15") into one CPU number per line.
+mask_members() {
+    printf '%s\n' "$1" | awk '
+        {
+            n = split($0, part, ",")
+            for (i = 1; i <= n; i++) {
+                if (part[i] ~ /-/) {
+                    split(part[i], range, "-")
+                    for (j = range[1]; j <= range[2]; j++) print j
+                } else {
+                    print part[i]
+                }
+            }
+        }'
+}
+
+mask_intersects() {
+    mask_members "$1" | grep -qE "$2"
+}
+
+irqname() {
+    awk -v n="$1" '$1 == n":" { $1 = ""; sub(/^ /, ""); print; exit }' /proc/interrupts 2>/dev/null
+}
+
+# effective_affinity_list is where a managed IRQ is actually delivered;
+# smp_affinity_list can still show the wider mask that was requested.
+irq_mask() {
+    if [ -r "/proc/irq/$1/effective_affinity_list" ]; then
+        cat "/proc/irq/$1/effective_affinity_list"
+    else
+        cat "/proc/irq/$1/smp_affinity_list" 2>/dev/null
+    fi
+}
+
+GAME='^(8|9|10|11|12|13|14|15)$'
+HK='^[0-7]$'
+
+printf '\nIRQ effective affinities intersecting 8-15:\n'
+found=0
+for d in /proc/irq/[0-9]*; do
+    irq=${d##*/}
+    value=$(irq_mask "$irq") || continue
+    [ -n "$value" ] || continue
+    mask_intersects "$value" "$GAME" || continue
+
+    name=$(irqname "$irq")
+    printf '  irq %-4s %-8s %s\n' "$irq" "$value" "$name"
+    found=1
+
+    if mask_intersects "$value" "$HK"; then
+        bad "irq $irq spans both sets ($value); managed IRQ was not narrowed"
+        continue
+    fi
+
+    # A single-CPU mask inside 8-15 is expected for the per-CPU NVMe queues.
+    # Other device IRQs should have been moved to the housekeeping set.
+    case "$name" in
+        *amdgpu*|*xhci*|*snd_hda*|*enp*|*mt7921*|*nvme*q0*)
+            bad "device irq $irq is still delivered on the game set ($value)"
+            ;;
+    esac
+done
+[ "$found" -eq 0 ] && printf '  none\n'
+
+printf '\nClients currently pinned by GameMode:\n'
+if command -v gamemodelist >/dev/null 2>&1; then
+    gamemodelist 2>/dev/null | sed 's/^/  /'
+else
+    printf '  gamemodelist not installed\n'
+fi
+
+printf '\n'
+if [ "$fail" -eq 0 ]; then
+    printf 'isolation: all hard checks passed\n'
+else
+    printf 'isolation: one or more checks failed\n'
+fi
+exit "$fail"
