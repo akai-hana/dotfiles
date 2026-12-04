@@ -1,12 +1,84 @@
 #!/bin/sh
-# Route GameMode clients to the dinit user session bus.
+# Run a program while GameMode is active.
 #
-# hana used to be started under `dbus-launch`, which creates a private session
-# bus. gamemoded is a user dinit service and lives on $XDG_RUNTIME_DIR/bus, so
-# clients launched from that private bus could not reach it. Point every
-# gamemoderun invocation at the standard bus; this is harmless once hana
-# inherits it directly.
+# gamemoded is a user dinit service on $XDG_RUNTIME_DIR/bus. Point every
+# invocation at that bus; hana used to start under `dbus-launch`, which gave
+# its children a private bus they could not reach.
+#
+# The wrapper itself loads libgamemodeauto and stays alive as the parent of
+# the target. Loading it here instead of in the target keeps the D-Bus
+# connection open for the whole game and lets the same script cover both
+# ABIs:
+#
+#   * native Chimera programs are musl and use the system client;
+#   * Steam runs in a nix FHS sandbox with glibc, where the host client is
+#     invisible and incompatible, so the glibc client from the nix store is
+#     used instead.
+#
+# Steam launches games through its client, so wrapping `steam` only covers
+# the client. Steam titles need this script in their launch options:
+#
+#     /home/akai/.local/bin/gamemoderun %command%
+#
+# The absolute path is required because Steam runs launch options inside its
+# sandbox, where ~/.local/bin is not on PATH.
+
+# True when the running shell is glibc rather than musl.
+is_glibc() {
+    while IFS= read -r line; do
+        case $line in
+            *libc.so.6*) return 0 ;;
+        esac
+    done < "/proc/$$/maps"
+    return 1
+}
 
 runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
-exec /usr/bin/gamemoderun "$@"
+
+if [ -z "${GAMEMODERUN_PRELOADED:-}" ]; then
+    libdir=
+    if is_glibc; then
+        lib=
+        for d in "${HOME:-/home/akai}/.nix-profile/lib" /nix/var/nix/profiles/default/lib; do
+            if [ -e "$d/libgamemodeauto.so.0" ]; then
+                lib=$d/libgamemodeauto.so.0
+                break
+            fi
+        done
+        if [ -z "$lib" ]; then
+            for candidate in /nix/store/*-gamemode-*-lib/lib/libgamemodeauto.so.0; do
+                [ -e "$candidate" ] && lib=$candidate
+            done
+        fi
+        if [ -z "$lib" ]; then
+            echo "gamemoderun: no glibc GameMode client found in the nix store" >&2
+            exit 127
+        fi
+        libdir=${lib%/*}
+    else
+        lib=libgamemodeauto.so.0
+    fi
+
+    new_ldpath=$libdir
+    if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+        new_ldpath=${new_ldpath:+$new_ldpath:}$LD_LIBRARY_PATH
+    fi
+    GAMEMODERUN_PRELOADED=1 GAMEMODERUN_ORIG_PRELOAD="${LD_PRELOAD:-}" \
+        LD_LIBRARY_PATH="$new_ldpath" LD_PRELOAD="$lib" exec "$0" "$@"
+fi
+
+# The client is loaded now; do not pass it (or our markers) to the target,
+# whose ABI may differ. Restore any preload that the caller asked for.
+orig_preload=${GAMEMODERUN_ORIG_PRELOAD:-}
+unset LD_PRELOAD GAMEMODERUN_PRELOADED GAMEMODERUN_ORIG_PRELOAD
+
+if [ -n "$orig_preload" ]; then
+    LD_PRELOAD="$orig_preload" "$@" &
+else
+    "$@" &
+fi
+child=$!
+trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+wait "$child"
+exit $?
