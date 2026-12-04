@@ -13,11 +13,6 @@ export XCURSOR_PATH=~/.local/share/icons:~/.icons:/usr/share/icons
 
 # media storage (btrfs game drive) is mounted from /etc/fstab
 
-# dwm
-
-## setup date and clock
-# slstatus &
-
 # screen
 
 ## brightness and color profile

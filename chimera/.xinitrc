@@ -12,7 +12,6 @@ xrdb -merge ~/.xresources
 # everything hana starts, hiding user services such as gamemoded and
 # pipewire. Inherit the existing bus instead.
 exec hana
-# exec dbus-launch dwm
 #exec dbus-launch --exit-with-session i3
 #exec dbus-launch --exit-with-session awesome
 #exec dbus-launch --exit-with-session bspwm

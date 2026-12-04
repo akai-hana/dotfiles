@@ -59,7 +59,7 @@ make install
 
 + **OS/distro:** [Chimera Linux](https://chimera-linux.org/)
 + **window manager:** hana [(my own wm)](https://github.com/hana-wm/hana/)
-+ **wallpaper:** upon boot, a randomly picked shader from [here](https://github.com/akai-hana/shader-wallpaper/tree/main/shadow/), using [this project](https://github.com/danielfvm/shadow/) along with the help of my [script utilities](https://github.com/akai-hana/shader-wallpaper/tree/main/shadow/scripts/)
++ **wallpaper:** [Chrysanth](https://github.com/akai-hana/Chrysanth), my own X11 wallpaper shader renderer, picking a random shader on launch
 ---
 
 #### tools

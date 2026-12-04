@@ -23,7 +23,7 @@
 	directory = /home/akai/git/oxeylyzer
 	directory = /usr/src/ltkg-7.2.15
 	directory = /home/akai/eudaimonia/hana
-	directory = /home/akai/eudaimonia/shader-wallpaper
+	directory = /home/akai/eudaimonia/chrysanth
 	directory = /home/akai/eudaimonia/milk-cursor
 	directory = /home/akai/eudaimonia/dotfiles
 	directory = /home/akai/git/shirolyzer
@@ -32,6 +32,7 @@
 	directory = /home/akai/git/minecraft-bedrock-finder
 	directory = /home/akai/git/react-native-babylonjs
 	directory = /home/akai/git/akai-linux-kernel/.build/linux-7.2.15
+	directory = /home/akai/git/akai-hana.neocities.org
 [pull]
 	rebase = true
 [core]

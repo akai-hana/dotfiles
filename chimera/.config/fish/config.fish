@@ -145,7 +145,6 @@ abbr xresources "vim ~/.xresources"
 ## tools
 abbr vimrc    "vim ~/.vimrc"
 abbr fishconf "vim ~/.config/fish/config.fish"
-abbr dwmconf  "vim ~/eudaimonia/suckless/dwm-6.4/config.h"
 abbr ghosconf "vim ~/.config/ghostty/config"
 abbr hanaconf "vim ~/.config/hana/config.toml"
 abbr hanabinds "vim ~/.config/hana/binds.toml"
