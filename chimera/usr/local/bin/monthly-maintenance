@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# Monthly maintenance prompt / state wrapper.
+#
+# The root work is done by /usr/local/libexec/monthly-maintenance through doas.
+# This side only decides whether to ask, shows the GTK dialog, and records
+# defer/skip choices.
+
+set -uo pipefail
+
+PATH=/usr/local/bin:/usr/bin:/bin
+export PATH
+
+STATE_DIR=/var/lib/monthly-maintenance
+ROOT_HELPER=/usr/local/libexec/monthly-maintenance
+DIALOG=/usr/local/libexec/monthly-maintenance-dialog
+SELF=/usr/local/bin/monthly-maintenance
+DATASET="${DATASET:-rpool/ROOT/chimera}"
+POOL="${POOL:-rpool}"
+
+UI_LOG_DIR="$HOME/.cache/monthly-maintenance"
+UI_LOG="$UI_LOG_DIR/ui.log"
+mkdir -p "$UI_LOG_DIR"
+touch "$UI_LOG"
+
+state_get() {
+    local key="$1"
+    [ -r "$STATE_DIR/$key" ] || return 1
+    head -n 1 "$STATE_DIR/$key" 2>/dev/null
+}
+
+is_due() {
+    local today month last_success defer skip
+    today=$(date '+%F')
+    month=$(date '+%Y-%m')
+
+    last_success=$(state_get last_success || true)
+    [ -n "$last_success" ] && [ "${last_success:0:7}" = "$month" ] && return 1
+
+    skip=$(state_get skip_month || true)
+    [ -n "$skip" ] && [ "$skip" = "$month" ] && return 1
+
+    defer=$(state_get defer_until || true)
+    if [ -n "$defer" ] && [[ "$today" < "$defer" ]]; then
+        return 1
+    fi
+    return 0
+}
+
+setup_gui_env() {
+    # Make sure a Nix/LD_LIBRARY_PATH environment cannot make the system
+    # GTK libraries load incompatible Nix builds.
+    unset LD_LIBRARY_PATH LD_PRELOAD
+    unset GDK_PIXBUF_MODULE_FILE GI_TYPELIB_PATH GIO_EXTRA_MODULES GSETTINGS_SCHEMA_DIR
+    export DISPLAY="${DISPLAY:-:0}"
+    export XAUTHORITY="${XAUTHORITY:-/run/user/$(id -u)/xauthority}"
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+    export XDG_DATA_DIRS="/usr/local/share:/usr/share"
+    export GDK_BACKEND=x11
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+    export PATH="/usr/local/bin:/usr/bin:/bin"
+}
+
+wait_for_display() {
+    local i
+    for i in {1..30}; do
+        if timeout 2 xset q >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+current_status_line() {
+    local root pool snaps pkgs
+    root=$(df -P / 2>/dev/null | awk 'NR==2 {print $5}' | tr -d '%')
+    pool=$(zpool list -H -o capacity "$POOL" 2>/dev/null | tr -d '%')
+    snaps=$(zfs list -H -t snapshot -o name "$DATASET" 2>/dev/null | wc -l | tr -d ' ')
+    pkgs=$(timeout 8 apk list -u 2>/dev/null | wc -l | tr -d ' ')
+
+    printf 'Root filesystem: %s%% used  ·  pool: %s%%  ·  snapshots: %s  ·  packages upgradable: %s' \
+        "${root:-?}" "${pool:-?}" "${snaps:-?}" "${pkgs:-?}"
+}
+
+mark_prompted() {
+    local boot="$1"
+    doas "$ROOT_HELPER" set-state last_prompt_boot "$boot" >/dev/null 2>&1 || true
+    doas "$ROOT_HELPER" set-state last_prompt_at "$(date -Iseconds)" >/dev/null 2>&1 || true
+}
+
+show_main_dialog() {
+    local status month choice
+    status=$(current_status_line)
+    month=$(date '+%B %Y')
+
+    # Zenity's list/forms widgets crash in this environment, so use the
+    # small GTK4 chooser helper. Fall back to a yes/no question if GTK
+    # cannot start at all.
+    if ! choice=$("$DIALOG" --month "$month" --status "$status" 2>>"$UI_LOG"); then
+        printf '[%s] GTK chooser failed; falling back to Zenity question\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" >>"$UI_LOG"
+        if zenity --question \
+            --title="Monthly maintenance" \
+            --text="<b>Monthly maintenance — $month</b>\n\n$status\n\nRun now?" \
+            --ok-label="Run now" \
+            --cancel-label="Later" \
+            --width=540 2>/dev/null; then
+            choice="run"
+        else
+            choice="later"
+        fi
+    fi
+
+    case "$choice" in
+        run)
+            run_now
+            ;;
+        defer-day)
+            defer_until "$(date -v+1d +%F)"
+            ;;
+        defer-week)
+            defer_until "$(date -v+1w +%F)"
+            ;;
+        defer-month)
+            defer_until "$(date -v+1m +%F)"
+            ;;
+        skip)
+            skip_month
+            ;;
+        later|"")
+            ;;
+        *)
+            printf '[%s] unknown dialog choice: %s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "$choice" >>"$UI_LOG"
+            ;;
+    esac
+}
+
+defer_until() {
+    local until="$1"
+    if doas "$ROOT_HELPER" set-state defer_until "$until" >/dev/null 2>&1 &&
+       doas "$ROOT_HELPER" set-state skip_month "" >/dev/null 2>&1; then
+        zenity --info --title="Monthly maintenance deferred" \
+            --text="Okay — I won't ask again before <b>$until</b>.
+
+This only happens after a boot / new X session, so a running session won't be interrupted." \
+            --width=460 2>/dev/null || true
+    else
+        zenity --error --title="Monthly maintenance" \
+            --text="Could not save the deferral choice." --width=400 2>/dev/null || true
+    fi
+}
+
+skip_month() {
+    local month
+    month=$(date '+%Y-%m')
+    doas "$ROOT_HELPER" set-state defer_until "" >/dev/null 2>&1 || true
+    if doas "$ROOT_HELPER" set-state skip_month "$month" >/dev/null 2>&1; then
+        zenity --info --title="Monthly maintenance skipped" \
+            --text="Skipped for this month. I'll ask again next month." \
+            --width=420 2>/dev/null || true
+    else
+        zenity --error --title="Monthly maintenance" \
+            --text="Could not save the skip choice." --width=400 2>/dev/null || true
+    fi
+}
+
+run_now() {
+    local status_file rc summary err log
+    status_file=$(mktemp)
+    (
+        doas "$ROOT_HELPER" run --progress
+        echo $? >"$status_file"
+    ) 2>>"$UI_LOG" |
+        zenity --progress \
+            --title="Monthly maintenance" \
+            --text="Starting maintenance…" \
+            --percentage=0 \
+            --no-cancel \
+            --auto-close \
+            --width=680 2>/dev/null
+
+    rc=$(cat "$status_file" 2>/dev/null || echo 1)
+    rm -f "$status_file"
+
+    summary=$(state_get last_summary || true)
+    err=$(state_get last_error || true)
+    log=$(state_get last_log || true)
+
+    if [ "$rc" -eq 0 ]; then
+        zenity --info --title="Monthly maintenance complete" \
+            --text="Maintenance finished.
+
+<b>$summary</b>
+
+Log: $log" \
+            --width=620 2>/dev/null || true
+    else
+        zenity --error --title="Monthly maintenance failed" \
+            --text="The maintenance run did not finish.
+
+<b>${err:-Unknown error}</b>
+
+Log: $log" \
+            --width=680 2>/dev/null || true
+    fi
+}
+
+boot_check() {
+    local boot
+    is_due || exit 0
+
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || date +%s)
+    [ "$(state_get last_prompt_boot || true)" = "$boot" ] && exit 0
+
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+    # Start the separate UI service. It is a normal dinit process service,
+    # so the boot-check service can exit immediately without detaching or
+    # leaving an unsupervised child.
+    if ! dinitctl --user start monthly-maintenance-ui >/dev/null 2>&1; then
+        setsid -f "$SELF" --ui --auto >>"$UI_LOG" 2>&1 </dev/null &
+    fi
+}
+
+ui() {
+    local auto=0 boot=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --auto) auto=1 ;;
+            --boot-id) shift; boot="${1:-}" ;;
+        esac
+        shift || true
+    done
+
+    setup_gui_env
+    exec 8>"$XDG_RUNTIME_DIR/monthly-maintenance-ui.lock"
+    if ! flock -n 8; then
+        exit 0
+    fi
+
+    if [ "$auto" -eq 1 ]; then
+        # Give the desktop session time to settle, then wait for X if needed.
+        sleep 20
+        if ! wait_for_display; then
+            printf '[%s] display not ready; not prompting\n' "$(date '+%Y-%m-%d %H:%M:%S')" >>"$UI_LOG"
+            exit 0
+        fi
+    fi
+
+    if [ -z "$boot" ]; then
+        boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || date +%s)
+    fi
+    mark_prompted "$boot"
+    show_main_dialog
+}
+
+status() {
+    setup_gui_env
+    doas "$ROOT_HELPER" status || true
+}
+
+main() {
+    case "${1:-}" in
+        --boot-check)
+            boot_check
+            ;;
+        --ui)
+            shift
+            ui "$@"
+            ;;
+        --status)
+            status
+            ;;
+        ""|--now)
+            setup_gui_env
+            exec 8>"$XDG_RUNTIME_DIR/monthly-maintenance-ui.lock"
+            if ! flock -n 8; then
+                echo "monthly-maintenance: a dialog is already open" >&2
+                exit 0
+            fi
+            boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || date +%s)
+            mark_prompted "$boot"
+            show_main_dialog
+            ;;
+        *)
+            cat >&2 <<EOF
+usage: $0 [--now|--ui [--auto] [--boot-id ID]|--boot-check|--status]
+EOF
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"

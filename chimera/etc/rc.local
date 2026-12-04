@@ -1,0 +1,14 @@
+#!/bin/bash
+# Set CPU governor to performance
+for cpu in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    echo performance > "$cpu" 2>/dev/null || true
+done
+
+# --- cgroup delegation for rootless podman/distrobox ---
+# /sys/fs/cgroup is recreated as root:root on every boot. Rootless podman
+# (cgroupfs manager) needs the root cgroup owned by the desktop user, or it
+# fails with "crun: create /sys/fs/cgroup/...: Permission denied".
+if [ -e /sys/fs/cgroup/cgroup.procs ]; then
+    chown akai:akai /sys/fs/cgroup
+    chmod 0755 /sys/fs/cgroup
+fi

@@ -1,0 +1,155 @@
+#!/usr/bin/python3
+"""GTK4 chooser for the monthly maintenance prompt.
+
+Prints one of: run, defer-day, defer-week, defer-month, skip, later.
+Zenity's list/forms widgets crash on this system, so the chooser is built
+directly with GTK4/PyGObject instead.
+"""
+
+import argparse
+import sys
+
+
+OPTIONS = (
+    ("run", "Run now"),
+    ("defer-day", "Defer 1 day"),
+    ("defer-week", "Defer 1 week"),
+    ("defer-month", "Defer 1 month"),
+    ("skip", "Skip this month"),
+)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--status", default="")
+    parser.add_argument("--month", default="")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gdk", "4.0")
+        from gi.repository import Gdk, Gio, GLib, Gtk
+    except Exception as exc:
+        print(f"monthly-maintenance-dialog: cannot load GTK4: {exc}", file=sys.stderr)
+        return 3
+
+    class DialogApp(Gtk.Application):
+        def __init__(self):
+            super().__init__(
+                application_id="org.chimera.MonthlyMaintenance",
+                flags=Gio.ApplicationFlags.NON_UNIQUE,
+            )
+            self.choice = "later"
+            self.radios = []
+            self.connect("activate", self.on_activate)
+
+        def on_activate(self, app):
+            win = Gtk.ApplicationWindow(application=app, title="Monthly maintenance")
+            win.set_default_size(760, 580)
+            win.connect("close-request", self.on_close)
+
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            outer.set_margin_top(20)
+            outer.set_margin_bottom(20)
+            outer.set_margin_start(22)
+            outer.set_margin_end(22)
+            win.set_child(outer)
+
+            month = GLib.markup_escape_text(args.month)
+            status = GLib.markup_escape_text(args.status)
+            heading = Gtk.Label()
+            heading.set_markup(
+                "<b><span size='x-large'>Monthly maintenance — "
+                f"{month}</span></b>"
+            )
+            heading.set_xalign(0)
+            outer.append(heading)
+
+            body = Gtk.Label()
+            body.set_markup(
+                f"{status}\n\n"
+                "<b>This run will:</b>\n"
+                "• clean apk, uv, yay, npm and pip caches\n"
+                "• prune dangling Podman images and stopped containers\n"
+                "• prune unused anonymous Podman volumes (named volumes are kept)\n"
+                "• collect old Nix generations\n"
+                "• create a ZFS snapshot before upgrading packages\n"
+                "• upgrade all available packages\n"
+                "• enable autotrim and start a one-off TRIM\n\n"
+                "<i>A ZFS snapshot is created immediately before the package "
+                "upgrade. Named Podman volumes are never deleted by this script.</i>"
+            )
+            body.set_xalign(0)
+            body.set_wrap(True)
+            body.set_vexpand(True)
+            outer.append(body)
+
+            choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            group = None
+            for value, label in OPTIONS:
+                radio = Gtk.CheckButton.new_with_label(label)
+                if group is None:
+                    group = radio
+                else:
+                    radio.set_group(group)
+                radio.set_active(value == "run")
+                self.radios.append((radio, value))
+                choices.append(radio)
+            outer.append(choices)
+
+            buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            buttons.set_halign(Gtk.Align.END)
+            later = Gtk.Button(label="Later")
+            later.connect("clicked", self.on_later)
+            cont = Gtk.Button(label="Continue")
+            cont.add_css_class("suggested-action")
+            cont.connect("clicked", self.on_continue)
+            buttons.append(later)
+            buttons.append(cont)
+            outer.append(buttons)
+            win.set_default_widget(cont)
+
+            key = Gtk.EventControllerKey()
+            key.connect("key-pressed", self.on_key)
+            win.add_controller(key)
+
+            win.present()
+
+        def on_continue(self, _button):
+            for radio, value in self.radios:
+                if radio.get_active():
+                    self.choice = value
+                    break
+            self.quit()
+
+        def on_later(self, _button):
+            self.choice = "later"
+            self.quit()
+
+        def on_close(self, _window):
+            self.choice = "later"
+            self.quit()
+            return False
+
+        def on_key(self, _controller, keyval, _keycode, _state):
+            if keyval == Gdk.KEY_Escape:
+                self.choice = "later"
+                self.quit()
+                return True
+            return False
+
+    app = DialogApp()
+    rc = app.run([])
+    if rc != 0:
+        return 2
+    print(app.choice)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

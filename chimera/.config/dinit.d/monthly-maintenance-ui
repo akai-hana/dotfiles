@@ -1,0 +1,9 @@
+# The actual GTK prompt. Started on demand by the monthly-maintenance
+# boot-check service; not started by boot.d directly.
+
+type = process
+command = /usr/local/bin/monthly-maintenance --ui --auto
+depends-on = dbus
+depends-on = graphical.target
+restart = false
+log-type = buffer

@@ -1,0 +1,8 @@
+# Ask about monthly maintenance once per boot, after the X session exists.
+# The command returns immediately after detaching the actual dialog.
+
+type = scripted
+command = /usr/local/bin/monthly-maintenance --boot-check
+depends-on = dbus
+depends-on = graphical.target
+log-type = buffer

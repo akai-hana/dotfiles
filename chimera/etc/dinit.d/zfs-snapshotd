@@ -1,0 +1,8 @@
+# ZFS autosnapshot daemon.
+# Creates hourly/daily/weekly/monthly snapshots and keeps a small history.
+# Started at boot through /etc/dinit.d/boot.d/zfs-snapshotd.
+
+type = process
+command = /usr/local/libexec/monthly-maintenance snapshot-daemon
+smooth-recovery = true
+log-type = buffer

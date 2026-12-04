@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+# Monthly maintenance helper (root side).
+#
+# Conservative defaults:
+#   - dangling Podman images only
+#   - stopped/created Podman containers and stale buildah working containers
+#   - anonymous, unused Podman volumes only (named volumes are kept)
+#   - a ZFS snapshot immediately before the package upgrade
+#   - old Nix generations are collected, but the current generation is kept
+#
+# The GUI/state wrapper is /usr/local/bin/monthly-maintenance.
+
+set -uo pipefail
+umask 022
+
+# The GUI progress consumer can disappear; do not let SIGPIPE kill a
+# package upgrade or cleanup in the middle.
+trap '' PIPE
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+# This script runs system tools (apk, podman, zfs, GTK helpers). Do not let a
+# Nix shell's library paths leak into those binaries.
+unset LD_LIBRARY_PATH LD_PRELOAD
+unset GI_TYPELIB_PATH GIO_EXTRA_MODULES GDK_PIXBUF_MODULE_FILE GSETTINGS_SCHEMA_DIR
+
+CONFIG=/etc/monthly-maintenance.conf
+# shellcheck disable=SC1090
+[ -r "$CONFIG" ] && . "$CONFIG"
+
+AKAI_USER="${AKAI_USER:-akai}"
+AKAI_HOME="${AKAI_HOME:-$(awk -F: -v u="$AKAI_USER" '$1==u{print $6; exit}' /etc/passwd)}"
+AKAI_UID="${AKAI_UID:-$(id -u "$AKAI_USER" 2>/dev/null || echo 1000)}"
+STATE_DIR="${STATE_DIR:-/var/lib/monthly-maintenance}"
+LOG_DIR="${LOG_DIR:-/var/log/monthly-maintenance}"
+
+DATASET="${DATASET:-rpool/ROOT/chimera}"
+POOL="${POOL:-rpool}"
+
+KEEP_HOURLY="${KEEP_HOURLY:-6}"
+KEEP_DAILY="${KEEP_DAILY:-7}"
+KEEP_WEEKLY="${KEEP_WEEKLY:-4}"
+KEEP_MONTHLY="${KEEP_MONTHLY:-2}"
+KEEP_PRE_MAINT="${KEEP_PRE_MAINT:-1}"
+
+POOL_WARN_PCT="${POOL_WARN_PCT:-85}"
+POOL_PAUSE_PCT="${POOL_PAUSE_PCT:-88}"
+
+ENABLE_APK_UPGRADE="${ENABLE_APK_UPGRADE:-1}"
+ENABLE_NIX_GC="${ENABLE_NIX_GC:-1}"
+ENABLE_PODMAN_PRUNE="${ENABLE_PODMAN_PRUNE:-1}"
+ENABLE_VOLUME_PRUNE="${ENABLE_VOLUME_PRUNE:-1}"
+ENABLE_BUILDAH_CLEANUP="${ENABLE_BUILDAH_CLEANUP:-1}"
+ENABLE_TRIM="${ENABLE_TRIM:-1}"
+
+PROGRESS=0
+LOG=""
+SNAP_LOG="$LOG_DIR/snapshots.log"
+
+log() {
+    local msg="$*"
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$msg" >>"$LOG"
+}
+
+phase() {
+    local pct="$1"
+    shift
+    log "==> [$pct%] $*"
+    if [ "$PROGRESS" -eq 1 ]; then
+        printf '%s\n# %s\n' "$pct" "$*" >&3
+    fi
+}
+
+warn() {
+    log "WARNING: $*"
+}
+
+die() {
+    local msg="$*"
+    log "ERROR: $msg"
+    state_write last_result failure
+    state_write last_error "$msg"
+    state_write last_log "$LOG"
+    notify_user critical "Monthly maintenance failed" "$msg"
+    if [ "$PROGRESS" -eq 1 ]; then
+        printf '# FAILED: %s\n' "$msg" >&3
+    fi
+    exit 1
+}
+
+state_write() {
+    local key="$1"
+    local value="${2-}"
+    local tmp="$STATE_DIR/.${key}.$$"
+    printf '%s\n' "$value" >"$tmp" 2>/dev/null || return 1
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$STATE_DIR/$key" 2>/dev/null || return 1
+}
+
+state_get() {
+    local key="$1"
+    [ -r "$STATE_DIR/$key" ] || return 1
+    head -n 1 "$STATE_DIR/$key" 2>/dev/null
+}
+
+as_akai() {
+    local cmd="$1"
+    local limit="${2:-1800}"
+    timeout "$limit" su -s /bin/bash "$AKAI_USER" -c \
+        "unset LD_LIBRARY_PATH LD_PRELOAD GI_TYPELIB_PATH GIO_EXTRA_MODULES GDK_PIXBUF_MODULE_FILE GSETTINGS_SCHEMA_DIR; export PATH=/usr/local/bin:/usr/bin:/bin; export HOME='$AKAI_HOME' XDG_RUNTIME_DIR='/run/user/$AKAI_UID'; export DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$AKAI_UID/bus'; $cmd"
+}
+
+notify_user() {
+    local urgency="$1"
+    local title="$2"
+    local body="$3"
+    timeout 8 su -s /bin/sh "$AKAI_USER" -c \
+        "unset LD_LIBRARY_PATH LD_PRELOAD GI_TYPELIB_PATH GIO_EXTRA_MODULES GDK_PIXBUF_MODULE_FILE GSETTINGS_SCHEMA_DIR; export PATH=/usr/local/bin:/usr/bin:/bin; export DISPLAY=:0 XAUTHORITY='/run/user/$AKAI_UID/xauthority' XDG_RUNTIME_DIR='/run/user/$AKAI_UID' DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/$AKAI_UID/bus'; notify-send -u '$urgency' '$title' '$body'" \
+        >/dev/null 2>&1 || true
+}
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "monthly-maintenance: root is required" >&2
+        exit 1
+    fi
+}
+
+start_main_log() {
+    mkdir -p "$STATE_DIR" "$LOG_DIR"
+    LOG="$LOG_DIR/run-$(date '+%Y%m%d-%H%M%S').log"
+    exec 3>&1
+    exec >>"$LOG" 2>&1
+    ln -sfn "$LOG" "$LOG_DIR/latest.log"
+    chmod 644 "$LOG" 2>/dev/null || true
+}
+
+lock_run() {
+    exec 9>"$STATE_DIR/run.lock"
+    if ! flock -n 9; then
+        echo "monthly-maintenance: another run is already active" >&2
+        exit 75
+    fi
+}
+
+du_kb() {
+    du -sk "$1" 2>/dev/null | awk '{print $1}' || echo 0
+}
+
+pool_pct() {
+    zpool list -H -o capacity "$POOL" 2>/dev/null | tr -d '%' | tr -dc '0-9'
+}
+
+root_pct() {
+    df -P / 2>/dev/null | awk 'NR==2 {print $5}' | tr -d '%'
+}
+
+snapshot_list() {
+    zfs list -H -p -o name,creation -t snapshot -d 1 "$DATASET" 2>/dev/null
+}
+
+latest_snap_epoch() {
+    local tag="$1"
+    snapshot_list | awk -v pat="@autosnap-${tag}-" 'index($1, pat) {print $2}' | sort -n | tail -1
+}
+
+prune_tag() {
+    local tag="$1"
+    local keep="$2"
+    local -a arr=()
+    local n i
+
+    mapfile -t arr < <(
+        snapshot_list |
+            awk -v pat="@autosnap-${tag}-" 'index($1, pat) {print $2 "\t" $1}' |
+            sort -n |
+            cut -f2-
+    )
+    n=${#arr[@]}
+    if [ "$n" -le "$keep" ]; then
+        return 0
+    fi
+    for ((i = 0; i < n - keep; i++)); do
+        log "pruning snapshot ${arr[$i]}"
+        zfs destroy "${arr[$i]}" >/dev/null 2>&1 || warn "could not destroy ${arr[$i]}"
+    done
+}
+
+prune_pre_maint() {
+    local -a arr=()
+    local n i
+
+    mapfile -t arr < <(
+        snapshot_list |
+            awk -v pat="@pre-maint-" 'index($1, pat) {print $2 "\t" $1}' |
+            sort -n |
+            cut -f2-
+    )
+    n=${#arr[@]}
+    if [ "$n" -le "$KEEP_PRE_MAINT" ]; then
+        return 0
+    fi
+    for ((i = 0; i < n - KEEP_PRE_MAINT; i++)); do
+        log "pruning pre-maintenance snapshot ${arr[$i]}"
+        zfs destroy "${arr[$i]}" >/dev/null 2>&1 || warn "could not destroy ${arr[$i]}"
+    done
+}
+
+snapshot_due_hourly() {
+    local e
+    e=$(latest_snap_epoch hourly)
+    [ -z "$e" ] && return 0
+    [ $(( $(date +%s) - e )) -ge 3600 ]
+}
+
+snapshot_due_daily() {
+    local e
+    e=$(latest_snap_epoch daily)
+    [ -z "$e" ] && return 0
+    [ "$(date -r "$e" +%F)" != "$(date +%F)" ]
+}
+
+snapshot_due_weekly() {
+    local e
+    e=$(latest_snap_epoch weekly)
+    [ -z "$e" ] && return 0
+    [ "$(date -r "$e" +%G-W%V)" != "$(date +%G-W%V)" ]
+}
+
+snapshot_due_monthly() {
+    local e
+    e=$(latest_snap_epoch monthly)
+    [ -z "$e" ] && return 0
+    [ "$(date -r "$e" +%Y-%m)" != "$(date +%Y-%m)" ]
+}
+
+create_auto_snapshot() {
+    local tag="$1"
+    local stamp
+    stamp=$(date '+%Y%m%dT%H%M%S')
+    zfs snapshot "$DATASET@autosnap-${tag}-${stamp}"
+}
+
+snapshot_cycle() {
+    local cap
+    cap=$(pool_pct)
+
+    if [ -z "$cap" ]; then
+        echo "cannot read pool capacity for $POOL" >&2
+        return 1
+    fi
+
+    # If the pool is getting tight, first give back the oldest history.
+    # Keep at least one snapshot per tag, so there is always a fallback.
+    if [ "$cap" -ge "$POOL_WARN_PCT" ]; then
+        log "pool at ${cap}% (warn ${POOL_WARN_PCT}%): reducing snapshot history"
+        prune_tag hourly 1
+        prune_tag daily 2
+        prune_tag weekly 1
+        prune_tag monthly 1
+        cap=$(pool_pct)
+        if [ "${cap:-100}" -lt "$POOL_WARN_PCT" ]; then
+            notify_user normal "ZFS snapshots trimmed" "Pool is now ${cap}% after snapshot cleanup."
+        fi
+    fi
+
+    if [ "${cap:-100}" -ge "$POOL_PAUSE_PCT" ]; then
+        log "pool at ${cap}% (pause ${POOL_PAUSE_PCT}%): not creating new snapshots"
+        return 0
+    fi
+
+    if snapshot_due_hourly; then
+        create_auto_snapshot hourly && log "created hourly snapshot"
+    fi
+    if snapshot_due_daily; then
+        create_auto_snapshot daily && log "created daily snapshot"
+    fi
+    if snapshot_due_weekly; then
+        create_auto_snapshot weekly && log "created weekly snapshot"
+    fi
+    if snapshot_due_monthly; then
+        create_auto_snapshot monthly && log "created monthly snapshot"
+    fi
+
+    prune_tag hourly "$KEEP_HOURLY"
+    prune_tag daily "$KEEP_DAILY"
+    prune_tag weekly "$KEEP_WEEKLY"
+    prune_tag monthly "$KEEP_MONTHLY"
+}
+
+snapshot_daemon() {
+    mkdir -p "$STATE_DIR" "$LOG_DIR"
+    exec 9>"$STATE_DIR/snapshot.lock"
+    if ! flock -n 9; then
+        exit 0
+    fi
+    LOG="$SNAP_LOG"
+    exec >>"$LOG" 2>&1
+    log "snapshot daemon started"
+    while :; do
+        # Do not snapshot the middle of a package transaction or cleanup.
+        if flock -n "$STATE_DIR/run.lock" true 2>/dev/null; then
+            snapshot_cycle || warn "snapshot cycle failed"
+        else
+            log "monthly maintenance is active; skipping cycle"
+        fi
+        sleep 900
+    done
+}
+
+run_maintenance() {
+    require_root
+    start_main_log
+    lock_run
+
+    cleanup_run() {
+        local rc=$?
+        rm -f "$STATE_DIR/running"
+        if [ "$PROGRESS" -eq 1 ]; then
+            printf '100\n' >&3 2>/dev/null || true
+        fi
+        return "$rc"
+    }
+    trap cleanup_run EXIT
+
+    state_write running "$$"
+    state_write last_attempt "$(date -Iseconds)"
+    state_write last_result running
+    state_write last_log "$LOG"
+
+    local root_before pool_before cache_kb
+    root_before=$(root_pct)
+    pool_before=$(pool_pct)
+    log "starting monthly maintenance"
+    log "before: root=${root_before}% pool=${pool_before}% free=$(zpool list -H -o free "$POOL" 2>/dev/null)"
+    notify_user low "Monthly maintenance started" "Running in the background. Log: $LOG"
+
+    phase 5 "Cleaning package cache"
+    cache_kb=$(du_kb /var/cache/apk)
+    log "apk cache before: ${cache_kb}K"
+    apk cache clean >/dev/null 2>&1 || warn "apk cache clean failed"
+    cache_kb=$(du_kb /var/cache/apk)
+    if [ "${cache_kb:-0}" -gt 1048576 ]; then
+        log "apk cache still ${cache_kb}K; purging cached package files"
+        apk cache purge >/dev/null 2>&1 || warn "apk cache purge failed"
+    fi
+    log "apk cache after: $(du -sh /var/cache/apk 2>/dev/null | awk '{print $1}')"
+
+    phase 10 "Cleaning user caches"
+    log "uv cache before: $(du -sh "$AKAI_HOME/.cache/uv" 2>/dev/null | awk '{print $1}')"
+    log "yay cache before: $(du -sh "$AKAI_HOME/.cache/yay" 2>/dev/null | awk '{print $1}')"
+    log "npm cache before: $(du -sh "$AKAI_HOME/.npm" 2>/dev/null | awk '{print $1}')"
+    # These are disposable caches. Some of them (notably yay) can contain
+    # root-owned files from distrobox, so remove them as root rather than
+    # failing halfway through as the desktop user.
+    rm -rf "$AKAI_HOME/.cache/uv" \
+           "$AKAI_HOME/.cache/yay" \
+           "$AKAI_HOME/.cache/pip" \
+           "$AKAI_HOME/.npm/_cacache" || warn "some user cache cleanup failed"
+    log "user caches cleaned"
+
+    phase 20 "Pruning Podman"
+    if [ "$ENABLE_PODMAN_PRUNE" -eq 1 ]; then
+        log "podman before:"
+        as_akai "podman system df" 120 || warn "podman system df failed"
+        log "stopped containers:"
+        as_akai "podman ps -a --filter status=exited --filter status=created --format '{{.Names}}|{{.Status}}'" 120 ||
+            warn "could not list stopped containers"
+        log "unused anonymous volumes:"
+        as_akai "podman volume ls --filter dangling=true --format '{{.Name}}'" 120 ||
+            warn "could not list unused volumes"
+
+        # Containers first: a stopped container keeps its image from being
+        # pruned. Then prune dangling images, then anonymous volumes.
+        as_akai "podman container prune -f" 600 || warn "podman container prune failed"
+
+        # podman container prune ignores containers left in the "created"
+        # state, so remove those explicitly as well.
+        local created_ids
+        created_ids=$(as_akai "podman ps -a --filter status=created -q" 120) ||
+            warn "could not list created containers"
+        if [ -n "${created_ids:-}" ]; then
+            log "removing created containers: $(echo "$created_ids" | tr '\n' ' ')"
+            as_akai "podman rm $created_ids" 300 || warn "could not remove created containers"
+        fi
+
+        # Stale buildah working containers are external to podman and are not
+        # touched by podman container prune. They pin dangling images, so a
+        # plain image prune leaves the space allocated.
+        if [ "$ENABLE_BUILDAH_CLEANUP" -eq 1 ] && command -v buildah >/dev/null 2>&1; then
+            if pgrep -x buildah >/dev/null 2>&1; then
+                warn "a buildah build is active; skipping buildah container cleanup"
+            else
+                local buildah_ids
+                buildah_ids=$(as_akai "buildah containers -q" 120) ||
+                    warn "could not list buildah containers"
+                if [ -n "${buildah_ids:-}" ]; then
+                    log "removing buildah working containers: $(echo "$buildah_ids" | tr '\n' ' ')"
+                    as_akai "buildah rm $buildah_ids" 300 ||
+                        warn "could not remove buildah working containers"
+                fi
+            fi
+        fi
+
+        as_akai "podman image prune -f" 900 || warn "podman image prune failed"
+        if [ "$ENABLE_VOLUME_PRUNE" -eq 1 ]; then
+            # Podman's default is anonymous, unused volumes only.
+            # Named volumes (ollama, project databases, node_modules, ...) are preserved.
+            as_akai "podman volume prune -f" 600 || warn "podman volume prune failed"
+        fi
+        log "podman after:"
+        as_akai "podman system df" 120 || true
+    else
+        warn "Podman pruning disabled"
+    fi
+
+    phase 35 "Collecting Nix garbage"
+    if [ "$ENABLE_NIX_GC" -eq 1 ]; then
+        if [ -x /nix/var/nix/profiles/default/bin/nix-collect-garbage ]; then
+            # Newer Nix keeps per-user profiles under XDG_STATE_HOME, which a
+            # root-owned nix-collect-garbage -d does not touch. Clean the
+            # desktop user's profile first, then root's.
+            if [ -e "$AKAI_HOME/.nix-profile" ]; then
+                log "collecting Nix garbage for $AKAI_USER"
+                as_akai "export XDG_STATE_HOME='$AKAI_HOME/.local/state' XDG_DATA_HOME='$AKAI_HOME/.local/share' XDG_CACHE_HOME='$AKAI_HOME/.cache'; export PATH=/nix/var/nix/profiles/default/bin:'$AKAI_HOME/.nix-profile/bin':/usr/local/bin:/usr/bin:/bin; nix-collect-garbage -d" 1800 ||
+                    warn "nix-collect-garbage failed or timed out for $AKAI_USER"
+            fi
+            log "collecting root Nix garbage"
+            HOME=/root timeout 1800 /nix/var/nix/profiles/default/bin/nix-collect-garbage -d ||
+                warn "root nix-collect-garbage failed or timed out"
+        else
+            warn "nix-collect-garbage not found"
+        fi
+    else
+        warn "Nix garbage collection disabled"
+    fi
+
+    phase 50 "Creating pre-upgrade snapshot"
+    local snap="pre-maint-$(date '+%Y%m%d-%H%M%S')"
+    if ! zfs snapshot "$DATASET@$snap"; then
+        die "could not create ZFS snapshot $DATASET@$snap"
+    fi
+    log "created $DATASET@$snap"
+    prune_pre_maint
+
+    phase 60 "Upgrading packages"
+    if [ "$ENABLE_APK_UPGRADE" -eq 1 ]; then
+        apk update || die "apk update failed"
+        if ! timeout 3600 apk --cache-packages=no --interactive=no upgrade --no-progress; then
+            die "apk upgrade failed"
+        fi
+        apk cache clean >/dev/null 2>&1 || warn "post-upgrade apk cache clean failed"
+        cache_kb=$(du_kb /var/cache/apk)
+        if [ "${cache_kb:-0}" -gt 1048576 ]; then
+            log "post-upgrade apk cache still ${cache_kb}K; purging"
+            apk cache purge >/dev/null 2>&1 || warn "post-upgrade apk cache purge failed"
+        fi
+        log "apk upgrade finished"
+    else
+        warn "package upgrade disabled"
+    fi
+
+    phase 80 "Enabling TRIM"
+    if [ "$ENABLE_TRIM" -eq 1 ]; then
+        if zpool set autotrim=on "$POOL"; then
+            log "autotrim enabled on $POOL"
+        else
+            warn "could not enable autotrim"
+        fi
+        if zpool status -t "$POOL" 2>/dev/null | grep -q 'started at'; then
+            log "a TRIM is already in progress"
+        else
+            zpool trim "$POOL" >/dev/null 2>&1 || warn "could not start zpool trim"
+        fi
+        log "trim status: $(zpool status -t "$POOL" 2>/dev/null | tr '\n' ' ')"
+    else
+        warn "TRIM disabled"
+    fi
+
+    phase 95 "Checking results"
+    local root_after pool_after free_after pkgs_after snap_count summary
+    root_after=$(root_pct)
+    pool_after=$(pool_pct)
+    free_after=$(zpool list -H -o free "$POOL" 2>/dev/null)
+    pkgs_after=$(apk list -u 2>/dev/null | wc -l | tr -d ' ')
+    snap_count=$(zfs list -H -t snapshot -o name "$DATASET" 2>/dev/null | wc -l | tr -d ' ')
+    summary="root ${root_after}% | pool ${pool_after}% | free ${free_after} | snapshots ${snap_count} | packages upgradable ${pkgs_after}"
+    log "after: $summary"
+
+    state_write last_success "$(date +%F)"
+    state_write last_result success
+    state_write last_summary "$summary"
+    state_write last_error ""
+    state_write last_log "$LOG"
+    state_write defer_until ""
+    state_write skip_month ""
+
+    notify_user normal "Monthly maintenance complete" "$summary"
+    phase 100 "Done"
+    if [ "$PROGRESS" -eq 1 ]; then
+        printf '100\n# %s\n' "$summary" >&3
+    fi
+    log "finished successfully"
+}
+
+status_maintenance() {
+    require_root
+    echo "Monthly maintenance status"
+    echo "  last success : $(state_get last_success || echo never)"
+    echo "  last attempt : $(state_get last_attempt || echo never)"
+    echo "  last result  : $(state_get last_result || echo never)"
+    echo "  last summary : $(state_get last_summary || echo -)"
+    echo "  defer until  : $(state_get defer_until || echo -)"
+    echo "  skip month   : $(state_get skip_month || echo -)"
+    echo "  last log     : $(state_get last_log || echo -)"
+    echo
+    echo "ZFS"
+    zpool list "$POOL" 2>/dev/null || true
+    zpool status -t "$POOL" 2>/dev/null | sed -n '1,12p' || true
+    echo "snapshots: $(zfs list -H -t snapshot -o name "$DATASET" 2>/dev/null | wc -l | tr -d ' ')"
+    zfs list -H -t snapshot -o name,creation -d 1 "$DATASET" 2>/dev/null | tail -12 || true
+    echo
+    echo "Filesystem"
+    df -h / 2>/dev/null || true
+    echo
+    echo "Packages"
+    echo "  upgradable: $(apk list -u 2>/dev/null | wc -l | tr -d ' ')"
+    echo
+    echo "Podman"
+    as_akai "podman system df" 120 || true
+}
+
+main() {
+    local action="${1:-}"
+    case "$action" in
+        run)
+            shift || true
+            if [ "${1:-}" = "--progress" ]; then
+                PROGRESS=1
+            fi
+            run_maintenance
+            ;;
+        snapshot-cycle)
+            require_root
+            mkdir -p "$STATE_DIR" "$LOG_DIR"
+            LOG="$SNAP_LOG"
+            snapshot_cycle
+            ;;
+        snapshot-daemon)
+            require_root
+            snapshot_daemon
+            ;;
+        status)
+            status_maintenance
+            ;;
+        set-state)
+            require_root
+            shift || true
+            [ $# -ge 2 ] || { echo "usage: $0 set-state KEY VALUE" >&2; exit 2; }
+            mkdir -p "$STATE_DIR"
+            state_write "$1" "$2" || exit 1
+            ;;
+        clear-state)
+            require_root
+            mkdir -p "$STATE_DIR"
+            rm -f "$STATE_DIR/last_error" "$STATE_DIR/running"
+            ;;
+        *)
+            cat >&2 <<EOF
+usage: $0 {run [--progress]|snapshot-cycle|snapshot-daemon|status|set-state KEY VALUE|clear-state}
+EOF
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"
