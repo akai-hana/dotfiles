@@ -11,15 +11,6 @@
 	autoSetupRemote = true
 [safe]
 	directory = /home/akai/eudaimonia
-	directory = /home/akai/eudaimonia
-	directory = /home/akai/eudaimonia
-	directory = /home/akai/eudaimonia
-	directory = /home/akai/eudaimonia
-	directory = /home/akai/eudaimonia
-	directory = /home/akai/eudaimonia
-	directory = /home/akai/git/hana-full-history-bak
-	directory = /home/akai/git/instagramapp-bak
-	directory = /home/akai/git/layout-opencode-investigation
 	directory = /home/akai/git/oxeylyzer
 	directory = /usr/src/ltkg-7.2.15
 	directory = /home/akai/eudaimonia/hana
@@ -30,7 +21,6 @@
 	directory = /home/akai/git/akai-linux-kernel
 	directory = /home/akai/git/akai-linux-kernel/.build/LenovoLegionLinux
 	directory = /home/akai/git/minecraft-bedrock-finder
-	directory = /home/akai/git/react-native-babylonjs
 	directory = /home/akai/git/akai-linux-kernel/.build/linux-7.2.15
 	directory = /home/akai/git/akai-hana.neocities.org
 [pull]
