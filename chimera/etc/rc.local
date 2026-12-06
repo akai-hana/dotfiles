@@ -1,8 +1,9 @@
 #!/bin/bash
-# Set CPU governor to performance
-for cpu in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-    echo performance > "$cpu" 2>/dev/null || true
-done
+# amd-pstate-epp is a setpolicy driver: "powersave" is its autonomous mode,
+# with EPP selecting the performance bias. The driver defaults to powersave,
+# balance_performance EPP, and amd_pstate.epp_boost=1. Do not force
+# performance here; GameMode switches to performance itself while a game is
+# running and restores powersave on exit.
 
 # --- cgroup delegation for rootless podman/distrobox ---
 # /sys/fs/cgroup is recreated as root:root on every boot. Rootless podman

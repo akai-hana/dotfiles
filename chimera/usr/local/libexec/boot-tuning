@@ -61,6 +61,22 @@ apply /sys/module/nvme_core/parameters/default_ps_max_latency_us 5000
 apply /sys/module/snd_hda_intel/parameters/power_save           0
 apply /sys/module/snd_hda_intel/parameters/power_save_controller N
 
+# RCU callbacks are offloaded on the -10 kernel (rcu_nocbs=8-15), but the
+# resulting rcuo* kthreads are not confined by any boot parameter.
+# workqueue.unbound_cpus= only covers workqueues.  Pin them to the
+# housekeeping CPUs so callback invocation cannot wake the isolated set.
+# See Documentation/admin-guide/kernel-per-CPU-kthreads.rst.
+if command -v taskset >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1; then
+    for pid in $(pgrep '^rcuo' 2>/dev/null); do
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null)
+        if taskset -pc 0-7 "$pid" >/dev/null 2>&1; then
+            log "pinned $comm ($pid) to 0-7"
+        else
+            log "FAILED to pin $comm ($pid) to 0-7"
+        fi
+    done
+fi
+
 # Late stage: the GPU may not have been probed when the udev power_supply
 # rule first ran, so re-apply the AC/battery power settings now.
 if [ "$STAGE" = late ] && [ -x /usr/local/libexec/power-tuning ]; then

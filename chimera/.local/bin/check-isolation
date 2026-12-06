@@ -18,7 +18,7 @@ case "$krel" in
     *) note "kernel $krel (expected -eudaimonia-10)" ;;
 esac
 
-for opt in CONFIG_NO_HZ_FULL CONFIG_RCU_NOCB_CPU CONFIG_VIRT_CPU_ACCOUNTING_GEN; do
+for opt in CONFIG_NO_HZ_FULL CONFIG_RCU_NOCB_CPU CONFIG_VIRT_CPU_ACCOUNTING_GEN CONFIG_CONTEXT_TRACKING_USER; do
     if grep -q "^$opt=y" "/boot/config-$krel" 2>/dev/null; then
         ok "$opt=y"
     else
@@ -102,6 +102,33 @@ irq_mask() {
 
 GAME='^(8|9|10|11|12|13|14|15)$'
 HK='^[0-7]$'
+
+# rcuo* kthreads are not covered by workqueue.unbound_cpus=.  If they are not
+# pinned, callback invocation can run on the game set and defeat the
+# full-dynticks benefit.
+rcuo_count=0
+rcuo_bad=0
+for t in /proc/[0-9]*/task/[0-9]*; do
+    comm=$(cat "$t/comm" 2>/dev/null) || continue
+    case "$comm" in
+        rcuo*) ;;
+        *) continue ;;
+    esac
+    rcuo_count=$((rcuo_count + 1))
+    allowed=$(awk '/^Cpus_allowed_list:/ { print $2 }' "$t/status" 2>/dev/null)
+    if [ -z "$allowed" ]; then
+        bad "cannot read affinity of $comm"
+        rcuo_bad=1
+    elif mask_intersects "$allowed" "$GAME"; then
+        bad "$comm may run on the game set ($allowed)"
+        rcuo_bad=1
+    fi
+done
+if [ "$rcuo_count" -eq 0 ]; then
+    note "no rcuo* kthreads found (is RCU callback offload active?)"
+elif [ "$rcuo_bad" -eq 0 ]; then
+    ok "$rcuo_count rcuo* kthreads confined to 0-7"
+fi
 
 printf '\nIRQ effective affinities intersecting 8-15:\n'
 found=0
