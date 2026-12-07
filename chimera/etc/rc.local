@@ -13,3 +13,19 @@ if [ -e /sys/fs/cgroup/cgroup.procs ]; then
     chown akai:akai /sys/fs/cgroup
     chmod 0755 /sys/fs/cgroup
 fi
+
+# --- home ownership safety net ---
+# Root-run desktop tools (historically `vpn-exec opencode`) can leave
+# root-owned files in the user's home. vpn-exec now drops privileges, so this
+# is normally a no-op; run the full repair at most once a day in the
+# background to catch leftovers from an old session or an accidental root
+# command. The repair skips container storage, ~/mount, and /etc/doas.conf.
+home_owner_stamp=/var/lib/home-ownership.stamp
+today=$(date +%F)
+if [ -x /home/akai/eudaimonia/scripts/fix-ownership.sh ] &&
+   [ "$(cat "$home_owner_stamp" 2>/dev/null)" != "$today" ]; then
+    printf '%s\n' "$today" > "$home_owner_stamp"
+    ( sleep 10; ionice -c 3 nice -n 19 env DOAS_USER=akai \
+        /home/akai/eudaimonia/scripts/fix-ownership.sh ) \
+        >>/var/log/home-ownership.log 2>&1 &
+fi

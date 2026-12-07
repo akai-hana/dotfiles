@@ -48,6 +48,8 @@ abbr ff "fastfetch"
 # root-owned files inside your home directory (e.g. .git, .opencode and
 # build artifacts) which then need a manual chown after every reboot.
 # Type "doas" explicitly for the rare operation that really needs it.
+# vpn-exec.sh/vpn-run.sh now drop back to your user inside the VPN namespace;
+# use vpn-root.sh only for commands that genuinely need root.
 abbr mkdir "mkdir -p"
 abbr btop  "btop --force-utf"
 abbr sed   "sed -i ''"
