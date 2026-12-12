@@ -5,10 +5,10 @@
 	},
 	"window-maximized": false,
 	"window-position": {
-		"x": -15239,
+		"x": 8,
 		"y": 8
 	},
-	"url": "https://music.youtube.com/watch?v=-w9yRqhUdFQ&list=OLAK5uy_lEMqpY1iffBszre37vp961XXGkgCKUgU0&index=0",
+	"url": "https://music.youtube.com/watch?v=QN3AgSf95rE&list=OLAK5uy_lEMqpY1iffBszre37vp961XXGkgCKUgU0&index=0",
 	"options": {
 		"tray": false,
 		"appVisible": true,
@@ -43,7 +43,7 @@
 				"volumeUp": "",
 				"volumeDown": ""
 			},
-			"savedVolume": 84
+			"savedVolume": 91
 		},
 		"discord": {
 			"listenAlong": true,
