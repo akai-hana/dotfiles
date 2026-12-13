@@ -1,2 +1,10 @@
 [preview]
 wrap = "yes"
+
+[opener]
+# Use vim instead of the default ${EDITOR:-vi} fallback.
+edit = [
+	{ run = "vim %s", desc = "vim", block = true, for = "unix" },
+	{ run = "code %s", desc = "code", for = "windows", orphan = true },
+	{ run = "code -w %s", desc = "code (block)", for = "windows", block = true },
+]
