@@ -160,3 +160,43 @@ let g:mkdp_browserfunc = 'OpenMarkdownPreview'
 
 " quick'n'dirty patch to avoid screen desyncs on live servers messing with vim atomicity
 autocmd BufWritePost * redraw!
+
+" ---------------------------------------------------------------------------
+" Markdown: inline emphasis (bold / italic / strikethrough)
+" ---------------------------------------------------------------------------
+" A terminal Vim cannot pick a font: it only sends attributes, and Ghostty
+" renders them with the configured family (FiraCode Nerd Font Ret, see
+" ~/.config/ghostty/config). Make sure the italic escape is available even if
+" terminfo/tmux hides it, then define the markdown groups explicitly so
+" **bold**, *italic* / _italic_, ***both***, ~~strike~~ and `code` keep their
+" styling whatever the colorscheme does.
+
+if !has('gui_running')
+  if empty(&t_ZH) | let &t_ZH = "\e[3m"  | endif
+  if empty(&t_ZR) | let &t_ZR = "\e[23m" | endif
+endif
+
+function! s:MarkdownEmphasis() abort
+  hi markdownBold        term=bold        cterm=bold        gui=bold
+  hi markdownItalic      term=italic      cterm=italic      gui=italic
+  hi markdownBoldItalic  term=bold,italic cterm=bold,italic gui=bold,italic
+
+  " keep the ** / * / _ / ~~ markers themselves plain
+  hi markdownBoldDelimiter       term=NONE cterm=NONE gui=NONE
+  hi markdownItalicDelimiter     term=NONE cterm=NONE gui=NONE
+  hi markdownBoldItalicDelimiter term=NONE cterm=NONE gui=NONE
+  hi markdownStrikeDelimiter     term=NONE cterm=NONE gui=NONE
+
+  " GitHub-flavoured ~~strikethrough~~
+  hi markdownStrike term=strikethrough cterm=strikethrough gui=strikethrough
+
+  " inline `code` and fenced blocks: teal (cterm 14) from the xresources palette
+  hi markdownCode      term=NONE cterm=NONE ctermfg=14 gui=NONE
+  hi markdownCodeBlock term=NONE cterm=NONE ctermfg=14 gui=NONE
+endfunction
+
+augroup markdown_emphasis
+  autocmd!
+  autocmd ColorScheme,Syntax * call s:MarkdownEmphasis()
+augroup END
+call s:MarkdownEmphasis()
