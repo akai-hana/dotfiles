@@ -13,6 +13,8 @@ set -gx PATH $PATH $HOME/.local/bin
 # system
 
 abbr cd- "cd -"
+abbr ll "ls -l"
+abbr lla "ls -la"
 
 ## package management (chimera/alpine)
 abbr get   "doas apk add"
