@@ -21,6 +21,7 @@ abbr get   "doas apk add"
 abbr nix   "nix --quiet"
 abbr net   "nix --quiet profile add"
 abbr unnet "nix --quiet profile remove"
+abbr nixupd "nix profile upgrade --all --impure"
 
 abbr seget "doas apk search"
 abbr unget "doas apk del"
