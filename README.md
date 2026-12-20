@@ -98,6 +98,6 @@ make install
 
 <div align="center">
 
-made with <3 by akai
+</> w/ <3 @ [akai_hana](https://github.com/akai-hana)
 
 </div>
