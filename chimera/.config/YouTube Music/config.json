@@ -1,7 +1,7 @@
 {
 	"window-size": {
 		"width": 1277,
-		"height": 789
+		"height": 763
 	},
 	"window-maximized": false,
 	"window-position": {
@@ -43,7 +43,7 @@
 				"volumeUp": "",
 				"volumeDown": ""
 			},
-			"savedVolume": 82
+			"savedVolume": 95
 		},
 		"discord": {
 			"listenAlong": true,
