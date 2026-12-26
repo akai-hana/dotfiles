@@ -1,0 +1,48 @@
+#!/bin/sh
+# game-mode-tuning: apply the privileged gaming power state on GameMode
+# enter/exit.  GameMode itself runs unprivileged and cannot write the root-only
+# cpufreq, AMDGPU and PCIe ASPM attributes.
+#
+# Called by GameMode's [custom] start/end hooks through `doas -n`:
+#     /usr/bin/doas -n /usr/local/libexec/game-mode-tuning start
+#     /usr/bin/doas -n /usr/local/libexec/game-mode-tuning stop
+#
+# The actual attribute writes and PPD changes live in power-tuning so boot,
+# AC/DC udev events and GameMode share one implementation.  Log:
+# /var/log/game-mode-tuning.log
+
+MARKER=/run/game-mode-tuning.active
+LOG=/var/log/game-mode-tuning.log
+TUNING=/usr/local/libexec/power-tuning
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "game-mode-tuning: must be run as root" >&2
+    exit 1
+fi
+
+case "${1:-}" in
+    start)
+        printf 'active\n' > "$MARKER"
+        log "start: marker created"
+        "$TUNING"
+        rc=$?
+        log "start: power-tuning rc=$rc"
+        exit "$rc"
+        ;;
+    stop)
+        rm -f "$MARKER"
+        log "stop: marker removed"
+        "$TUNING"
+        rc=$?
+        log "stop: power-tuning rc=$rc"
+        exit "$rc"
+        ;;
+    *)
+        echo "usage: $0 start|stop" >&2
+        exit 2
+        ;;
+esac

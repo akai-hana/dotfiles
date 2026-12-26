@@ -1,15 +1,19 @@
 #!/bin/sh
-# power-tuning: apply AC-state-dependent power settings.
+# power-tuning: apply non-gaming or GameMode-active power settings.
 #
-# AC:      PCIe ASPM performance, AMD dGPU 3D_FULL_SCREEN (lowest latency,
-#          highest sustained clocks).
-# Battery: PCIe ASPM default, AMD dGPU BOOTUP_DEFAULT (power saving).
+# Idle:    PCIe ASPM default, PCI runtime PM auto, AMD dGPU auto clocks with
+#          BOOTUP_DEFAULT, PPD balanced.
+# Gaming:  PCIe ASPM performance, PCI runtime PM on, AMD dGPU 3D_FULL_SCREEN
+#          with forced high clocks, PPD performance.
 #
-# Called by udev on power_supply add/change and by boot-tuning-late (which
-# catches the boot case, when the GPU may not have been probed yet).  Safe to
-# run by hand.  Log: /var/log/power-tuning.log
+# "Gaming" means the marker created by game-mode-tuning while GameMode has a
+# client running.  PC power state is otherwise pattern-matched to the AC state.
+#
+# Called by udev on power_supply add/change, boot-tuning-late, and
+# game-mode-tuning.  Safe to run by hand.  Log: /var/log/power-tuning.log
 
 LOG=/var/log/power-tuning.log
+MARKER=/run/game-mode-tuning.active
 
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null
@@ -21,14 +25,24 @@ for p in /sys/class/power_supply/*; do
     [ "$(cat "$p/online" 2>/dev/null)" = "1" ] && ac=1
 done
 
-if [ "$ac" -eq 1 ]; then
-    source=AC
+if [ -e "$MARKER" ]; then
+    source=gaming
     policy=performance
     profile=1
+    force=high
+    ppd_profile=performance
+    pci_control=on
 else
-    source=battery
+    if [ "$ac" -eq 1 ]; then
+        source=AC
+    else
+        source=battery
+    fi
     policy=default
     profile=0
+    force=auto
+    ppd_profile=balanced
+    pci_control=auto
 fi
 
 # PCIe ASPM policy.
@@ -41,15 +55,61 @@ if [ -w "$aspm" ]; then
     fi
 fi
 
-# AMD GPU: 1 = 3D_FULL_SCREEN, 0 = BOOTUP_DEFAULT.  The iGPU does not expose
-# this attribute, so only existing, writable files are touched.
+# AMD dGPU: 1 = 3D_FULL_SCREEN, 0 = BOOTUP_DEFAULT.  The iGPU does not expose
+# the profile attribute, so only cards that have it are touched.  The force
+# level is changed only on those dGPU cards as well.
 for mode in /sys/class/drm/card*/device/pp_power_profile_mode; do
     [ -e "$mode" ] || continue
     [ -w "$mode" ] || continue
+
+    level=${mode%/pp_power_profile_mode}/power_dpm_force_performance_level
+
+    # On exit, release the forced clock level before selecting the idle
+    # profile.  On entry, select the gaming profile before forcing high.
+    if [ "$force" = auto ] && [ -w "$level" ]; then
+        if printf '%s\n' "$force" > "$level" 2>/dev/null; then
+            log "$source: gpu force <- $force"
+        else
+            log "$source: FAILED gpu force <- $force"
+        fi
+    fi
+
     if printf '%s\n' "$profile" > "$mode" 2>/dev/null; then
         active=$(grep -oE '[0-9]+ [A-Z_0-9]+\*' "$mode" 2>/dev/null | head -1)
         log "$source: gpu <- $profile (now: ${active:-?})"
     else
         log "$source: FAILED gpu <- $profile"
     fi
+
+    if [ "$force" = high ] && [ -w "$level" ]; then
+        if printf '%s\n' "$force" > "$level" 2>/dev/null; then
+            log "$source: gpu force <- $force"
+        else
+            log "$source: FAILED gpu force <- $force"
+        fi
+    fi
 done
+
+# PCI runtime power management: disable idle runtime PM only during gaming.
+for ctl in /sys/bus/pci/devices/*/power/control; do
+    [ -w "$ctl" ] || continue
+    [ "$(cat "$ctl" 2>/dev/null)" = "$pci_control" ] && continue
+    if printf '%s\n' "$pci_control" > "$ctl" 2>/dev/null; then
+        log "$source: pci $(basename "$(dirname "$(dirname "$ctl")")") power/control <- $pci_control"
+    else
+        log "$source: FAILED pci $(basename "$(dirname "$(dirname "$ctl")")") power/control <- $pci_control"
+    fi
+done
+
+# CPU/platform profile.  The wrapper avoids nix GLib variables leaking into the
+# system PPD client.
+PPD=/usr/local/bin/powerprofilesctl
+if [ -x "$PPD" ]; then
+    if "$PPD" set "$ppd_profile" >/dev/null 2>&1; then
+        log "$source: ppd <- $ppd_profile (now: $("$PPD" get 2>/dev/null))"
+    else
+        log "$source: FAILED ppd <- $ppd_profile"
+    fi
+else
+    log "$source: FAILED ppd: $PPD not executable"
+fi

@@ -24,18 +24,18 @@ doas chrysanth &
 
 # micro-optimizations
 
-## set cpu to performance
-## (amd pstates defaults to powersave; script does work outside of amd since its just kernel schedulers)
-$EUDAIMONIA/scripts/cpu-performance.sh &
+## CPU governor and EPP are managed per power state by power-profiles-daemon
+## and /usr/local/libexec/power-tuning (balanced idle, performance only while
+## GameMode has a client running).  Do not force performance at login.
 
-## GPU power level is managed by LACT; use scripts/game-run.sh to force
-## "high" only while a game runs, then restore the previous level.
+## GPU power level is managed by power-tuning; use GameMode/game-mode-tuning
+## to force "high" only while a game runs, then restore auto on exit.
 
 ## optimize PCI cycle/timings for latency
 $EUDAIMONIA/scripts/pci-latency.sh &
 
-## disable power saving on all PCIe's
-$EUDAIMONIA/scripts/pcie-performance.sh &
+## PCIe ASPM and PCI runtime PM are managed by power-tuning: default/auto at
+## idle, performance/on while gaming.  Do not disable runtime PM at login.
 
 ## increase the highest requested RTC interrupt frequency (by default 64hz)
 
