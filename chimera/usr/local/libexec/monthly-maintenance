@@ -254,11 +254,16 @@ snapshot_cycle() {
     # If the pool is getting tight, first give back the oldest history.
     # Keep at least one snapshot per tag, so there is always a fallback.
     if [ "$cap" -ge "$POOL_WARN_PCT" ]; then
+        local keep_hourly=1 keep_daily=2 keep_weekly=1 keep_monthly=1
+        [ "$KEEP_HOURLY" -lt "$keep_hourly" ] && keep_hourly="$KEEP_HOURLY"
+        [ "$KEEP_DAILY" -lt "$keep_daily" ] && keep_daily="$KEEP_DAILY"
+        [ "$KEEP_WEEKLY" -lt "$keep_weekly" ] && keep_weekly="$KEEP_WEEKLY"
+        [ "$KEEP_MONTHLY" -lt "$keep_monthly" ] && keep_monthly="$KEEP_MONTHLY"
         log "pool at ${cap}% (warn ${POOL_WARN_PCT}%): reducing snapshot history"
-        prune_tag hourly 1
-        prune_tag daily 2
-        prune_tag weekly 1
-        prune_tag monthly 1
+        prune_tag hourly "$keep_hourly"
+        prune_tag daily "$keep_daily"
+        prune_tag weekly "$keep_weekly"
+        prune_tag monthly "$keep_monthly"
         cap=$(pool_pct)
         if [ "${cap:-100}" -lt "$POOL_WARN_PCT" ]; then
             notify_user normal "ZFS snapshots trimmed" "Pool is now ${cap}% after snapshot cleanup."
@@ -270,16 +275,16 @@ snapshot_cycle() {
         return 0
     fi
 
-    if snapshot_due_hourly; then
+    if [ "$KEEP_HOURLY" -gt 0 ] && snapshot_due_hourly; then
         create_auto_snapshot hourly && log "created hourly snapshot"
     fi
-    if snapshot_due_daily; then
+    if [ "$KEEP_DAILY" -gt 0 ] && snapshot_due_daily; then
         create_auto_snapshot daily && log "created daily snapshot"
     fi
-    if snapshot_due_weekly; then
+    if [ "$KEEP_WEEKLY" -gt 0 ] && snapshot_due_weekly; then
         create_auto_snapshot weekly && log "created weekly snapshot"
     fi
-    if snapshot_due_monthly; then
+    if [ "$KEEP_MONTHLY" -gt 0 ] && snapshot_due_monthly; then
         create_auto_snapshot monthly && log "created monthly snapshot"
     fi
 
@@ -437,11 +442,13 @@ run_maintenance() {
     fi
 
     phase 50 "Creating pre-upgrade snapshot"
-    local snap="pre-maint-$(date '+%Y%m%d-%H%M%S')"
-    if ! zfs snapshot "$DATASET@$snap"; then
-        die "could not create ZFS snapshot $DATASET@$snap"
+    if [ "$KEEP_PRE_MAINT" -gt 0 ]; then
+        local snap="pre-maint-$(date '+%Y%m%d-%H%M%S')"
+        if ! zfs snapshot "$DATASET@$snap"; then
+            die "could not create ZFS snapshot $DATASET@$snap"
+        fi
+        log "created $DATASET@$snap"
     fi
-    log "created $DATASET@$snap"
     prune_pre_maint
 
     phase 60 "Upgrading packages"
