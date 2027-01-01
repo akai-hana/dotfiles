@@ -8,7 +8,7 @@
 		"x": -15239,
 		"y": 8
 	},
-	"url": "https://music.youtube.com/watch?v=AyLQGDIrGcI&list=RDAMVMPVPBCGJnoRI&index=0",
+	"url": "https://music.youtube.com/watch?v=s-p25UvHVBM&list=RDAMVMi8ghcCaihig&index=0",
 	"options": {
 		"tray": false,
 		"appVisible": true,
@@ -43,7 +43,7 @@
 				"volumeUp": "",
 				"volumeDown": ""
 			},
-			"savedVolume": 69
+			"savedVolume": 84
 		},
 		"discord": {
 			"listenAlong": true,
